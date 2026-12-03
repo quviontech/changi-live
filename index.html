@@ -2238,7 +2238,7 @@ function applyMode() {
   renderUI(true);
 }
 $('btnMode').onclick = () => { ui.mode = ui.mode === 'live' ? 'sim' : 'live'; applyMode(); };
-ui.mode = new URLSearchParams(location.search).get('mode') === 'sim' ? 'sim' : 'live';
+{ const m = new URLSearchParams(location.search).get('mode'); ui.mode = m === 'sim' || m === 'live' ? m : LIVE_API ? 'live' : 'sim'; }   // 未設定代理時預設模擬模式
 applyMode();
 
 /* ---------- main loop: fixed-step sim, rAF render ---------- */
