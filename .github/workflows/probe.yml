@@ -1,0 +1,9 @@
+name: probe-sources
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for u in "https://opensky-network.org/api/states/all?lamin=1.2&lomin=103.8&lamax=1.5&lomax=104.1" "https://opendata.adsb.fi/api/v3/lat/1.3592/lon/103.9894/dist/40" "https://api.adsb.lol/v2/point/1.3592/103.9894/40"; do
+            echo "== $u"; curl -s -m 25 -A "changi-live-viewer/1.0 (non-commercial hobby viewer)" -o b.json -w "HTTP %{http_code} bytes %{size_download}\n" "$u" || echo "curl failed"; head -c 160 b.json; echo; done
