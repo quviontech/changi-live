@@ -35,11 +35,18 @@ OPENSKY_CLIENT_SECRET=你的 client secret
 
 有帳戶時每 20 秒更新一次（每日約 4,000 credits）。
 
-## 公開部署
+## 公開部署（GitHub Pages + Actions 延遲重播）
 
-1. Worker：`npx wrangler deploy`，再用 `npx wrangler secret put OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` 放入金鑰。
-2. 把 Worker 網址填入 `index.html` 的 `WORKER_API`（或網址加 `?api=https://.../api/traffic`）。
-3. 網頁放 GitHub Pages。
+免費 ADS-B 數據源會封鎖雲端伺服器（Cloudflare Workers 實測全部被拒），但 GitHub Actions 取得到。
+所以公開網站用「錄影 → 延遲重播」：
+
+- `.github/workflows/live-snapshot.yml` 每 10 分鐘執行 `tools/snapshot.mjs`：連續取樣約 3 分鐘（每 10 秒一格），
+  把錄影 `data/traffic.json` 與網頁一起發佈到 GitHub Pages。
+- 網頁讀到錄影就依時間重播；播完換新錄影，沒有新錄影就循環播放（畫面會標明「重播 · 錄於 HH:MM」）。
+- GitHub 排程不保證準時，實際延遲通常 5–20 分鐘。
+- 選用：在 repo 的 Settings → Secrets 加入 `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`，地面數據會更密。
+
+`worker/` 與 `wrangler.toml` 保留作參考（若日後改用接受雲端存取的付費數據源）。
 
 ## 數據來源與條款
 

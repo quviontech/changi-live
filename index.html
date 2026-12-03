@@ -1882,7 +1882,8 @@ function syncView(nowMs) {
    - 地面：跑道上照實擺放；滑行中貼到最近的場景滑行道；停泊則分配最近的空機位（估計位置）
    ===================================================================== */
 const WORKER_API = '';   // 部署 Cloudflare Worker 後填入，例如 'https://changi-live.<帳戶>.workers.dev/api/traffic'
-const LIVE_API = new URLSearchParams(location.search).get('api') || (/github\.io$/.test(location.hostname) ? WORKER_API : '/api/traffic');
+const LIVE_API = new URLSearchParams(location.search).get('api') || (/github\.io$/.test(location.hostname) ? (WORKER_API || 'data/traffic.json') : '/api/traffic');
+const LIVE_SNAP = /traffic\.json(\?|$)/.test(LIVE_API);   // 靜態錄影（GitHub Actions 每 10 分鐘產生）→ 延遲循環重播
 
 /** 真實經緯度 → 場景座標：沿跑道軸（真方位約 023°）為 +x、向東為 +z */
 const GEO = (() => {
@@ -1936,7 +1937,7 @@ const PHASE = {   // 標籤、徽章色、排序
   departure: ['離場爬升', 'DEPARTING', 4], taxi: ['滑行中', 'TAXI', 5], parked: ['停泊', 'PARKED', 6], local: ['機場附近', 'HOLD', 7], enroute: ['航路中', 'INBOUND', 8],
 };
 const PH_COL = { landing: '#e58bff', approach: '#c89bff', takeoff: '#ff6b6b', departure: '#ff9a6b', runway: '#ffc857', taxi: '#5ad1e6', parked: '#8fa3c8', local: '#9fb3d1', enroute: '#6f83ad' };
-const LIVE = { ac: new Map(), events: [], seq: 0, landed: 0, departed: 0, sources: null, err: null, okAt: 0, fetching: false, flow: [] };
+const LIVE = { ac: new Map(), events: [], seq: 0, landed: 0, departed: 0, sources: null, err: null, okAt: 0, fetching: false, flow: [], dataT: 0, replay: null, nextReplay: null, quiet: false };
 const angDiff = (a, b) => { let d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
 const sgtTime = (ms, sec) => new Date(ms).toLocaleTimeString('en-GB', { timeZone: 'Asia/Singapore', hour12: false, hour: '2-digit', minute: '2-digit', ...(sec ? { second: '2-digit' } : {}) });
 
@@ -1959,7 +1960,8 @@ function snapNet(x, z) {
   return best;
 }
 function liveEvent(kind, text, hex) {
-  LIVE.events.push({ seq: ++LIVE.seq, t: Date.now(), kind, text, hex });
+  if (LIVE.quiet) return;                                                   // 循環重播時不重複記事件
+  LIVE.events.push({ seq: ++LIVE.seq, t: LIVE.dataT || Date.now(), kind, text, hex });
   if (LIVE.events.length > 60) LIVE.events.shift();
 }
 const rwName = (r, trk) => r.n[angDiff(trk, GEO.rb*180/Math.PI) < 90 ? 0 : 1];
@@ -1990,10 +1992,10 @@ function classify(t) {
     const wasAir = ['approach', 'local', 'enroute', 'departure'].includes(prev) || (prev === 'landing' && !t.wasGnd);
     if (t.gnd && wasAir) {
       const r = rw || GEO.runways.reduce((a, b) => Math.abs(g.d - b.d) < Math.abs(g.d - a.d) ? b : a);
-      LIVE.landed++; LIVE.flow.push(rwName(r, t.trk).slice(0, 2)); liveEvent('arr', `${who} 於跑道 ${rwName(r, t.trk)} 著陸`, t.hex);
+      if (!LIVE.quiet) LIVE.landed++; LIVE.flow.push(rwName(r, t.trk).slice(0, 2)); liveEvent('arr', `${who} 於跑道 ${rwName(r, t.trk)} 著陸`, t.hex);
     } else if (!t.gnd && t.wasGnd) {
       const r = GEO.runways.reduce((a, b) => Math.abs(g.d - b.d) < Math.abs(g.d - a.d) ? b : a);
-      LIVE.departed++; LIVE.flow.push(rwName(r, t.trk).slice(0, 2)); liveEvent('dep', `${who} 由跑道 ${rwName(r, t.trk)} 起飛`, t.hex);
+      if (!LIVE.quiet) LIVE.departed++; LIVE.flow.push(rwName(r, t.trk).slice(0, 2)); liveEvent('dep', `${who} 由跑道 ${rwName(r, t.trk)} 起飛`, t.hex);
     } else if (prev === 'parked' && ph === 'taxi') liveEvent('gnd', `${who} 開始滑行`, t.hex);
     else if (prev === 'taxi' && ph === 'parked') liveEvent('gnd', `${who} 停泊`, t.hex);
     else if (prev !== 'runway' && ph === 'runway') liveEvent('rwy', `${who} 進入跑道 ${t.rw}`, t.hex);
@@ -2030,7 +2032,7 @@ function classify(t) {
 }
 
 function ingestLive(j, nowPerf) {
-  LIVE.sources = j.sources;
+  LIVE.sources = j.sources; LIVE.dataT = j.now || Date.now();
   const seen = new Set();
   for (const a of j.ac || []) {
     seen.add(a.hex);
@@ -2048,13 +2050,30 @@ async function pollLive() {
   if (!LIVE_API) { LIVE.err = '尚未設定數據代理（WORKER_API）'; return; }
   LIVE.fetching = true;
   try {
-    const r = await fetch(LIVE_API, { cache: 'no-store' });
+    const r = await fetch(LIVE_SNAP ? LIVE_API + (LIVE_API.includes('?') ? '&' : '?') + 't=' + Math.floor(Date.now()/30000) : LIVE_API, { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    ingestLive(await r.json(), performance.now()); LIVE.err = null; LIVE.okAt = Date.now();
+    const j = await r.json();
+    if (j.frames) {                                                             // 錄影：排隊，播完目前一段再換
+      if (!j.frames.length) throw new Error('錄影沒有數據');
+      const cur = LIVE.nextReplay || LIVE.replay;
+      if (!cur || cur.key !== j.recorded[0]) LIVE.nextReplay = { key: j.recorded[0], frames: j.frames, i: 0, t0: 0, pass: 0 };
+      if (!LIVE.replay) startReplay();
+    } else ingestLive(j, performance.now());
+    LIVE.err = null; LIVE.okAt = Date.now();
   } catch (e) { LIVE.err = String(e.message || e); }
   finally { LIVE.fetching = false; }
 }
-setInterval(() => { if (ui.mode === 'live' && !document.hidden) pollLive(); }, 5000);
+setInterval(() => { if (ui.mode === 'live' && !document.hidden && (!LIVE_SNAP || Date.now() - LIVE.okAt > 60000)) pollLive(); }, 5000);
+function startReplay() { LIVE.replay = LIVE.nextReplay; LIVE.nextReplay = null; LIVE.replay.i = 0; LIVE.replay.t0 = performance.now(); LIVE.quiet = false; }
+function tickReplay() {                                                         // 依錄影時間逐格送入；播完換新錄影，否則循環
+  const R = LIVE.replay; if (!R || ui.mode !== 'live') return;
+  const base = R.frames[0].now, el = performance.now() - R.t0;
+  while (R.i < R.frames.length && el >= R.frames[R.i].now - base) ingestLive(R.frames[R.i++], performance.now());
+  if (R.i >= R.frames.length && el >= R.frames[R.frames.length - 1].now - base + 8000) {
+    if (LIVE.nextReplay) startReplay(); else { R.i = 0; R.t0 = performance.now(); R.pass++; LIVE.quiet = true; }
+  }
+}
+setInterval(tickReplay, 250);
 
 /* ---------- LIVE 場景同步：預測（航跡推算）+ 平滑 ---------- */
 const liveTagEls = new Map();
@@ -2158,7 +2177,9 @@ function liveRows() {
 function renderLive() {
   setText($('clock'), sgtTime(Date.now()));
   const age = LIVE.okAt ? Math.round((Date.now() - LIVE.okAt)/1000) : null;
-  const tp = $('tplus'); setText(tp, LIVE.err ? '數據連線中斷' : age == null ? '連線中…' : `即時 · ${age} 秒前更新`); tp.className = LIVE.err ? 'paused' : '';
+  const R = LIVE.replay, mins = LIVE.dataT ? Math.max(0, Math.round((Date.now() - LIVE.dataT)/60000)) : 0;
+  const tp = $('tplus'); setText(tp, LIVE.err && !R ? '數據連線中斷' : LIVE_SNAP ? (R ? `重播 · 錄於 ${sgtTime(LIVE.dataT)}（約 ${mins} 分鐘前）${R.pass ? ' · 循環' : ''}` : '載入錄影中…')
+    : age == null ? '連線中…' : `即時 · ${age} 秒前更新`); tp.className = LIVE.err ? 'paused' : '';
   const rows = liveRows();
   const html = rows.map(t => {
     const al = t.airline ? t.airline.name : (t.reg || '—'), p = PHASE[t.phase];
@@ -2222,10 +2243,10 @@ function applyMode() {
   setText($('btnMode'), live ? '● LIVE' : '◎ 模擬'); $('btnMode').setAttribute('aria-pressed', live);
   setText(document.querySelector('.brand h1'), live ? '樟宜機場即時營運' : '樟宜微縮機場營運模擬');
   setText(document.querySelector('.brand p'), live ? 'Singapore Changi · 即時 ADS-B（OpenSky · adsb.fi）· 非官方' : 'Singapore Changi · T1–T4 · RWY 02L / 02C / 02R');
-  const badge = document.querySelector('.brand .demo'); setText(badge, live ? 'LIVE · 社群 ADS-B' : 'DEMO · 虛構資料');
+  const badge = document.querySelector('.brand .demo'); setText(badge, live ? (LIVE_SNAP ? 'LIVE 重播 · 社群 ADS-B' : 'LIVE · 社群 ADS-B') : 'DEMO · 虛構資料');
   badge.title = live ? '位置來自社群 ADS-B 接收站，可能延遲或缺漏；地面位置經簡化對應到微縮場景' : '所有航班與數據為虛構';
   setText($('clockLab'), live ? 'SGT（即時）' : 'SGT（模擬）');
-  setText($('stageDemo'), live ? 'LIVE · 地面位置為估計' : 'DEMO');
+  setText($('stageDemo'), live ? (LIVE_SNAP ? 'LIVE 延遲重播 · 地面位置為估計' : 'LIVE · 地面位置為估計') : 'DEMO');
   setText($('legend'), live ? '真實航班（OpenSky Network、adsb.fi 社群數據，非官方）。點選一列可選取飛機；停泊機位為估計。' : '點選一列可選取對應飛機。資料為模擬器產生，尚未連接真實航班資料。');
   for (const id of ['emFlights', 'emStats', 'emEvents']) setText($(id), live ? 'LIVE' : 'DEMO');
   ['狀態', live ? '機型' : '航線', live ? '高度／速度' : '機位', live ? '位置' : '動向'].forEach((t, i) => setText($('cL' + i), t));
