@@ -43,11 +43,17 @@ OPENSKY_CLIENT_SECRET=你的 client secret
 免費 ADS-B 數據源會封鎖雲端伺服器（Cloudflare Workers 實測全部被拒），但 GitHub Actions 取得到。
 所以公開網站用「錄影 → 延遲重播」：
 
-- `.github/workflows/live-snapshot.yml` 每 10 分鐘執行 `tools/snapshot.mjs`：連續取樣約 3 分鐘（每 10 秒一格），
+- `.github/workflows/live-snapshot.yml` 排程每 10 分鐘執行 `tools/snapshot.mjs`：連續取樣約 9 分鐘（每 10 秒一格），
   把錄影 `data/traffic.json` 與網頁一起發佈到 GitHub Pages。
-- 網頁讀到錄影就依時間重播；播完換新錄影，沒有新錄影就循環播放（畫面會標明「重播 · 錄於 HH:MM」）。
-- GitHub 排程不保證準時，實際延遲通常 5–20 分鐘。
+- 網頁讀到錄影就依時間重播；播完換新錄影，沒有新錄影就由預測接手（畫面會標明「重播 · 錄於 HH:MM」）。
+- GitHub 排程不保證準時：實測常常 1–2 小時才執行一次，所以兩段錄影之間大多是預測動畫。
 - 選用：在 repo 的 Settings → Secrets 加入 `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`，地面數據會更密。
+
+## 動畫平滑
+
+- 地面：飛機沿滑行道路網（GNET）移動，有加速與煞車；新定位只會改變路網上的目標，不會直線切過草地或瞬移。
+- 空中：以目標速度前饋，再於約 1 秒內收斂誤差，不會落後於數據或突然跳動。
+- 失去訊號：停泊機保留 20 分鐘、滑行機 4 分鐘；空中機按航跡推算約 200 秒（通常已飛出畫面）才移除。
 
 ## 地圖
 

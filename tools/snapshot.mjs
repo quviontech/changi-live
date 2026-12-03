@@ -1,5 +1,5 @@
 // GitHub Actions 錄影：連續取樣數分鐘的即時交通，與網頁一起輸出到 site/（再由 Pages 發佈）
-//   node tools/snapshot.mjs site            # 預設 18 格 × 10 秒 ≈ 3 分鐘
+//   node tools/snapshot.mjs site            # 預設 54 格 × 10 秒 ≈ 9 分鐘
 // 環境變數：SNAP_FRAMES、SNAP_STEP_S、OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET（選用，GitHub Secrets）
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,9 +8,9 @@ import { createSchedule, fileStore } from '../lib/schedule.mjs';
 import { createRoutes } from '../lib/routes.mjs';
 
 const OUT = path.resolve(process.argv[2] || 'site');
-const FRAMES = Number(process.env.SNAP_FRAMES || 18), STEP = Number(process.env.SNAP_STEP_S || 10)*1000;
+const FRAMES = Number(process.env.SNAP_FRAMES || 54), STEP = Number(process.env.SNAP_STEP_S || 10)*1000;
 const auth = !!(process.env.OPENSKY_CLIENT_ID && process.env.OPENSKY_CLIENT_SECRET);
-const traffic = createTraffic({ ...process.env, OPENSKY_TTL_S: auth ? '20' : '45', ADSBFI_TTL_S: '9' });
+const traffic = createTraffic({ ...process.env, OPENSKY_TTL_S: auth ? '20' : '90', ADSBFI_TTL_S: '9' });
 const r = (v, k) => v == null ? v : Math.round(v*k)/k;
 const sleep = ms => new Promise(res => setTimeout(res, ms));
 

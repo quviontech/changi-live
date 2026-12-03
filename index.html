@@ -1998,6 +1998,120 @@ function snapNet(x, z) {
   }
   return best;
 }
+/* 地面路網圖（GNET）：滑行道、跑道中線、等待點、脫離道、機位引入線；在交叉點切開成節點，供地面飛機沿路移動 */
+const GNET = (() => {
+  const segs = LIVE_NET.map(([a, b]) => [[...a], [...b]]), add = (a, b) => segs.push([a, b]);
+  for (const [z, x0, x1] of [[L.RWY_Z, L.RWY_X0, L.RWY_X1], [L.RWY2_Z, L.RWY2_X0, L.RWY2_X1], [L.RWY3_Z, L.RWY3_X0, L.RWY3_X1]]) add([x0 - 6, z], [x1 + 6, z]);
+  for (const h of L.HOLDS) add([h.x, L.HOLD_Z], [h.x, L.RWY_Z]);
+  add([L.OUT_X1, L.OUT_Z], [118, L.OUT_Z]); add([112, L.OUT_Z], [112, L.RWY_Z]);
+  for (const x of [L.EXIT_X, 118]) add([x, L.RWY_Z], [x, L.TWY_Z]);
+  for (const x of [L.WEST_X, L.EXIT2_X]) add([x, L.RWY2_Z], [x, L.PAR_Z]);
+  for (const x of [L.RWY3_X0 + 10, L.RWY3_X1 - 10]) add([x, L.RWY3_Z], [x, L.PAR3_Z]);
+  for (const x of L.LINKS3) add([x, L.OUT_Z], [x, L.TWY_Z]);
+  for (const s of LIVE_SPOTS) add([s.x, L.TWY_Z], [s.x, s.z]);
+  // 切點：線段相交、或端點落在另一段上
+  const cuts = segs.map(() => [0, 1]);
+  segs.forEach(([a, b], i) => {
+    const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx*dx + dz*dz;
+    segs.forEach(([c, d], j) => {
+      if (i === j) return;
+      for (const p of [c, d]) {
+        const k = ((p[0] - a[0])*dx + (p[1] - a[1])*dz)/l2;
+        if (k > 0 && k < 1 && Math.hypot(a[0] + dx*k - p[0], a[1] + dz*k - p[1]) < 0.6) cuts[i].push(k);
+      }
+      const ex = d[0] - c[0], ez = d[1] - c[1], den = dx*ez - dz*ex;
+      if (Math.abs(den) < 1e-9) return;
+      const k = ((c[0] - a[0])*ez - (c[1] - a[1])*ex)/den, m = ((c[0] - a[0])*dz - (c[1] - a[1])*dx)/den;
+      if (k > 0 && k < 1 && m >= -1e-6 && m <= 1 + 1e-6) cuts[i].push(k);
+    });
+  });
+  const nodes = [], adj = [], edges = [];
+  const node = (x, z) => {
+    let i = nodes.findIndex(n => Math.abs(n[0] - x) < 0.5 && Math.abs(n[1] - z) < 0.5);
+    if (i < 0) { i = nodes.length; nodes.push([x, z]); adj.push([]); }
+    return i;
+  };
+  segs.forEach(([a, b], i) => {
+    const ks = [...new Set(cuts[i].map(k => Math.round(k*1e5)/1e5))].sort((p, q) => p - q);
+    for (let j = 1; j < ks.length; j++) {
+      const p = node(a[0] + (b[0] - a[0])*ks[j - 1], a[1] + (b[1] - a[1])*ks[j - 1]), q = node(a[0] + (b[0] - a[0])*ks[j], a[1] + (b[1] - a[1])*ks[j]);
+      if (p === q || adj[p].some(([n]) => n === q)) continue;
+      const len = Math.hypot(nodes[q][0] - nodes[p][0], nodes[q][1] - nodes[p][1]), e = edges.length;
+      edges.push([p, q, len]); adj[p].push([q, len, e]); adj[q].push([p, len, e]);
+    }
+  });
+  function snap(x, z) {
+    let best = null;
+    edges.forEach(([p, q], e) => {
+      const [x0, z0] = nodes[p], [x1, z1] = nodes[q], dx = x1 - x0, dz = z1 - z0;
+      const k = Math.max(0, Math.min(1, ((x - x0)*dx + (z - z0)*dz)/(dx*dx + dz*dz))), sx = x0 + dx*k, sz = z0 + dz*k, d2 = (sx - x)**2 + (sz - z)**2;
+      if (!best || d2 < best.d2) best = { e, x: sx, z: sz, d2 };
+    });
+    return best;
+  }
+  /** 由 A 沿路網到 B 的折線（A、B 已貼在路網上） */
+  function route(A, B) {
+    if (A.e === B.e) return [[A.x, A.z], [B.x, B.z]];
+    const dist = new Array(nodes.length).fill(Infinity), prev = new Array(nodes.length).fill(-1), done = new Uint8Array(nodes.length);
+    for (const n of edges[A.e].slice(0, 2)) dist[n] = Math.hypot(nodes[n][0] - A.x, nodes[n][1] - A.z);
+    const goal = edges[B.e].slice(0, 2), gc = n => Math.hypot(nodes[n][0] - B.x, nodes[n][1] - B.z);
+    let bestN = -1, bestC = Infinity;
+    for (;;) {
+      let u = -1; for (let i = 0; i < nodes.length; i++) if (!done[i] && dist[i] < Infinity && (u < 0 || dist[i] < dist[u])) u = i;
+      if (u < 0 || dist[u] >= bestC) break;
+      done[u] = 1;
+      if (goal.includes(u) && dist[u] + gc(u) < bestC) { bestC = dist[u] + gc(u); bestN = u; }
+      for (const [v, len] of adj[u]) if (dist[u] + len < dist[v]) { dist[v] = dist[u] + len; prev[v] = u; }
+    }
+    if (bestN < 0) return [[A.x, A.z], [B.x, B.z]];
+    const seq = []; for (let n = bestN; n >= 0; n = prev[n]) seq.unshift(nodes[n]);
+    return [[A.x, A.z], ...seq.map(n => [...n]), [B.x, B.z]];
+  }
+  return { nodes, edges, snap, route };
+})();
+const GROUND_MODES = new Set(['push', 'taxi', 'hold', 'line', 'tin', 'park']);
+const cleanPts = pts => { const q = []; for (const v of pts) if (!q.length || Math.hypot(v[0] - q[q.length - 1][0], v[1] - q[q.length - 1][1]) > 0.3) q.push(v); return q; };
+/** 地面跟隨：顯示位置沿路網追上目標（真實定位或預測），有加減速，不會直線穿過草地 */
+function groundFollow(t, px, pz, hT, dt, fast) {
+  let G = t.gm;
+  const T = GNET.snap(px, pz);
+  if (!G) {
+    const s = GNET.snap(t.dx, t.dz);
+    G = t.gm = { x: s.x, z: s.z, ox: t.dx - s.x, oz: t.dz - s.z, v: Math.min(fast ? 40 : 14, Math.hypot(t.tvx || 0, t.tvz || 0)), raw: null, path: null, s: 0, eT: -1, h: t.dh };
+  }
+  const last = G.raw && G.raw[G.raw.length - 1];
+  if (!G.path || T.e !== G.eT || Math.hypot(T.x - last[0], T.z - last[1]) > 20) {
+    G.raw = cleanPts(GNET.route(GNET.snap(G.x, G.z), T)); G.eT = T.e; G.s = 0;
+    G.path = G.raw.length > 1 ? buildPath(G.raw, 5) : null;
+  } else if (Math.hypot(T.x - last[0], T.z - last[1]) > 0.05) {
+    const r = cleanPts([...G.raw.slice(0, -1), [T.x, T.z]]), np = r.length > 1 ? buildPath(r, 5) : null;
+    const ok = np && np.len >= G.s && (({ x, z }) => Math.hypot(x - G.x, z - G.z) < 0.4)(pathAt(np, G.s));
+    if (ok) { G.path = np; G.raw = r; }
+    else { G.raw = cleanPts(GNET.route(GNET.snap(G.x, G.z), T)); G.s = 0; G.path = G.raw.length > 1 ? buildPath(G.raw, 5) : null; }   // 目標退到後方：由目前位置重新規劃
+  }
+  const rem = G.path ? G.path.len - G.s : 0, vT = Math.hypot(t.tvx || 0, t.tvz || 0);
+  let back = false;
+  if (G.path && rem > 0.05) {
+    const a = pathAt(G.path, G.s), dh = Math.abs(((Math.atan2(a.tx, a.tz) - G.h + 3*Math.PI) % (2*Math.PI)) - Math.PI);
+    back = dh > 2.1 && rem < 25 && !(a.z < L.TWY_Z - 1 && a.tz > 0.3);     // 目標稍為在後方（數據抖動）：慢慢退後，不掉頭
+  }
+  const vmax = back ? 1.5 : fast ? 40 : 14;
+  const vd = rem < 0.2 ? 0 : Math.min(vmax, vT + rem*0.6);
+  G.v = vd > G.v ? Math.min(vd, G.v + (fast ? 10 : 3)*dt) : Math.max(vd, G.v - (fast ? 12 : 6)*dt);
+  if (G.path) {
+    G.s = Math.min(G.path.len, G.s + G.v*dt);
+    const a = pathAt(G.path, G.s); G.x = a.x; G.z = a.z;
+    if (G.v > 0.3 && !back) {
+      // 後推：機尾先行 —— 由機位退出到滑行道、並在滑行道上短距離轉向；之後停下再向前滑行
+      if (t.pushing || (a.z < L.TWY_Z - 1 && a.tz > 0.3)) { if (G.pushX == null) G.pushX = a.x; }
+      else if (G.pushX != null && !t.pushing && (a.z >= L.TWY_Z + 2 || Math.abs(a.x - G.pushX) > 14)) G.pushX = null;
+      const fwd = Math.atan2(a.tx, a.tz); G.h = G.pushX != null ? fwd + Math.PI : fwd;
+    } else if (rem < 1) { G.pushX = null; if (hT != null && pz < L.TWY_Z - 1) G.h = hT; }   // 停下：只有停入機位才轉向機位方向
+  } else if (hT != null && G.v < 0.3 && pz < L.TWY_Z - 1) G.h = hT;
+  const f = Math.exp(-dt*1.5); G.ox *= f; G.oz *= f;
+  t.dx = G.x + G.ox; t.dz = G.z + G.oz; t.dy = 0;
+  return G.h;
+}
 function liveEvent(kind, text, hex, tms) {
   if (LIVE.quiet) return;                                                   // 循環重播時不重複記事件
   LIVE.events.push({ seq: ++LIVE.seq, t: tms || LIVE.dataT || Date.now(), kind, text, hex });
@@ -2084,7 +2198,12 @@ function ingestLive(j, nowPerf) {
       fixT: nowPerf - a.age*1000, fixAt: (j.now || Date.now()) - a.age*1000, lastSeen: Date.now() });
     classify(t); predUpdate(t);
   }
-  for (const [hex, t] of LIVE.ac) if (!seen.has(hex) && Date.now() - t.lastSeen > 45000 && (!t.pred || (t.pred.kind === 'dep' && t.pred.doneAt))) t.gone = true;   // 預測進行中的飛機保留
+  // 失去訊號：預測進行中的保留；地面機（地面覆蓋較差）停泊保留 20 分鐘、滑行 4 分鐘；空中機推算 200 秒後才移除（通常已飛出畫面）
+  for (const [hex, t] of LIVE.ac) {
+    if (seen.has(hex) || (t.pred && !(t.pred.kind === 'dep' && t.pred.doneAt))) continue;
+    const lim = t.gnd ? (t.phase === 'parked' ? 20*60000 : 4*60000) : 200000;
+    if (Date.now() - t.lastSeen > lim) t.gone = true;
+  }
 }
 async function pollLive() {
   if (LIVE.fetching) return;
@@ -2408,19 +2527,33 @@ function syncLive(nowMs) {
   for (const [hex, t] of LIVE.ac) {
     if (t.kind !== 'ac') { if (t.gone) LIVE.ac.delete(hex); continue; }
     const usePred = !!(t.pred && vtNow - t.fixAt > PRED_STALE_MS);                // 真實數據變舊才用預測
-    const vis = on && !t.gone && t.tx != null && !(t.pred && t.pred.kind === 'dep' && t.pred.doneAt && usePred) && !(!t.gnd && !usePred && (nowMs - t.fixT)/1000 > 90);
+    const vis = on && !t.gone && t.tx != null && !(t.pred && t.pred.kind === 'dep' && t.pred.doneAt && usePred) && !(!t.gnd && !usePred && (nowMs - t.fixT)/1000 > 200);
     t.alpha = Math.max(0, Math.min(1, t.alpha + (vis ? dt*1.5 : -dt*1.5)));
     if (t.alpha <= 0) { dropView(t); if (t.gone) LIVE.ac.delete(hex); continue; }
-    const v = liveView(t), ext = Math.max(0, Math.min((nowMs - t.fixT)/1000, t.gnd ? (t.phase === 'parked' ? 0 : 12) : 75));
-    let px = t.tx + t.vx*ext, pz = t.tz + t.vz*ext, py = Math.max(0, t.ty + t.vy*ext), pp = null;
+    // 目標位置：真實定位 + 航跡推算（空中最多 200 秒、垂直最多 45 秒），或預測路線
+    const v = liveView(t), ext = Math.max(0, Math.min((nowMs - t.fixT)/1000, t.gnd ? (t.phase === 'parked' ? 0 : 12) : 200));
+    let px = t.tx + t.vx*ext, pz = t.tz + t.vz*ext, py = Math.max(t.ty > 3 ? 2 : 0, t.ty + t.vy*Math.min(ext, 45)), pp = null, hT = t.th;
     if (usePred) {
       pp = predPose(t.pred, Math.max(0, (vtNow - t.pred.start)/1000)); predMilestones(t, pp, vtNow);
-      if (!pp.done || pp.mode === 'park') { px = pp.x; pz = pp.z; py = pp.y; t.th = pp.h; }
+      if (!pp.done || pp.mode === 'park') { px = pp.x; pz = pp.z; py = pp.y; t.th = hT = pp.h; }
     }
-    t.pp = pp;
-    if (t.dx == null || Math.hypot(px - t.dx, pz - t.dz) > 150) { t.dx = px; t.dz = pz; t.dy = py; t.dh = t.th; }
-    else { const k = Math.min(1, dt*2.2); t.dx += (px - t.dx)*k; t.dz += (pz - t.dz)*k; t.dy += (py - t.dy)*k; }
-    let dh = t.th - t.dh; while (dh > Math.PI) dh -= 2*Math.PI; while (dh < -Math.PI) dh += 2*Math.PI; t.dh += dh*Math.min(1, dt*3);
+    t.pp = pp; t.pushing = !!(pp && pp.mode === 'push' && vtNow >= t.pred.start);   // 預測後推已開始（未開始時 predPose 亦回報 push）
+    // 目標速度（濾走跳變）：供平滑時前饋，避免顯示位置落後
+    if (t.ptx != null && dt > 0) {
+      const ux = (px - t.ptx)/dt, uz = (pz - t.ptz)/dt, uy = (py - t.pty)/dt;
+      if (Math.hypot(ux, uz, uy) < 80) { const k = Math.min(1, dt*3); t.tvx += (ux - t.tvx)*k; t.tvz += (uz - t.tvz)*k; t.tvy += (uy - t.tvy)*k; }
+    } else t.tvx = t.tvz = t.tvy = 0;
+    t.ptx = px; t.ptz = pz; t.pty = py;
+    const pm = pp && (!pp.done || pp.mode === 'park') ? pp.mode : null;
+    const ground = py < 0.3 && (pm ? GROUND_MODES.has(pm) : t.gnd && (t.phase === 'taxi' || t.phase === 'parked' || t.phase === 'runway'));
+    if (t.dx == null) { t.dx = px; t.dz = pz; t.dy = py; t.dh = hT; t.gm = null; }
+    if (ground && t.dy < 1.5) hT = groundFollow(t, px, pz, hT, dt, pm ? pm === 'line' : t.phase === 'runway');   // 地面：沿滑行道
+    else {                                                                    // 空中／高速滑跑：前饋 + 修正誤差（約 1 秒內收斂，不瞬移）
+      t.gm = null;
+      const k = Math.min(1, dt*1.2);
+      t.dx += t.tvx*dt + (px - t.dx - t.tvx*dt)*k; t.dz += t.tvz*dt + (pz - t.dz - t.tvz*dt)*k; t.dy = Math.max(0, t.dy + t.tvy*dt + (py - t.dy - t.tvy*dt)*k);
+    }
+    let dh = hT - t.dh; while (dh > Math.PI) dh -= 2*Math.PI; while (dh < -Math.PI) dh += 2*Math.PI; t.dh += dh*Math.min(1, dt*(t.gm ? 2.5 : 3));
     const inView = Math.abs(t.dx - 5) < 340 && Math.abs(t.dz) < 270 && t.dy < 135;
     v.g.visible = inView; if (!inView) continue;
     v.g.position.set(t.dx, t.dy, t.dz); v.g.rotation.y = t.dh;
@@ -2622,7 +2755,7 @@ window.__changiDemo = {
   screenOf(id) { const g = id === 'special' ? specialView.g : planeViews[id].g; const v = g.position.clone(); v.y += 1.5; v.project(camera);
     const r = canvas.getBoundingClientRect(); return { x: r.left + (v.x+1)/2*r.width, y: r.top + (1-v.y)/2*r.height }; },
   camera, controls, renderer, composer: () => composer,
-  live: LIVE, liveNow, sched: SCHED, geo: GEO, makeArrPlan, predPose,
+  live: LIVE, liveNow, sched: SCHED, geo: GEO, makeArrPlan, predPose, gnet: GNET, groundFollow,
 };
 </script>
 </body>

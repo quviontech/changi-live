@@ -1,5 +1,5 @@
 name: live-snapshot
-# 每 10 分鐘錄一段約 3 分鐘的即時 ADS-B 數據，與網頁一起發佈到 GitHub Pages（網站以延遲重播方式顯示）
+# 每次錄一段約 9 分鐘的即時 ADS-B 數據（排程設為每 10 分鐘，但 GitHub 實際上常延遲至 1–2 小時才執行），與網頁一起發佈到 GitHub Pages（網站以延遲重播方式顯示）
 on:
   schedule:
     - cron: '*/10 * * * *'
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 16
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
