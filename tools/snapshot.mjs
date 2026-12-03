@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createTraffic } from '../lib/traffic.mjs';
 import { createSchedule, fileStore } from '../lib/schedule.mjs';
+import { createRoutes } from '../lib/routes.mjs';
 
 const OUT = path.resolve(process.argv[2] || 'site');
 const FRAMES = Number(process.env.SNAP_FRAMES || 18), STEP = Number(process.env.SNAP_STEP_S || 10)*1000;
@@ -27,8 +28,12 @@ for (let i = 0; i < FRAMES; i++) {
 fs.mkdirSync(path.join(OUT, 'data'), { recursive: true });
 for (const f of ['index.html', '.nojekyll']) fs.copyFileSync(f, path.join(OUT, f));
 const ok = frames.filter(f => f.ac.length);
+// 航線（adsbdb）：.cache/routes.json 跨次保留，每次最多補查 40 個新呼號
+const routes = await createRoutes({ ROUTES_MAX_PER_CALL: '40' }, undefined, await fileStore(path.resolve('.cache', 'routes.json')))
+  .lookup(ok.flatMap(f => f.ac.map(a => a.cs)), true).catch(() => ({}));
+console.log(`routes: ${Object.keys(routes).length} known`);
 fs.writeFileSync(path.join(OUT, 'data', 'traffic.json'), JSON.stringify({
-  snapshot: true, recorded: ok.length ? [ok[0].now, ok[ok.length - 1].now] : [Date.now(), Date.now()], frames: ok,
+  snapshot: true, recorded: ok.length ? [ok[0].now, ok[ok.length - 1].now] : [Date.now(), Date.now()], routes, frames: ok,
 }));
 console.log(`wrote ${ok.length} frames → ${path.join(OUT, 'data', 'traffic.json')}`);
 // 時刻表（選用）：.cache/schedule.json 由 actions/cache 跨次保留，3 小時才向 AeroDataBox 取一次

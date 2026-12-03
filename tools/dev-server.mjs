@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTraffic } from '../lib/traffic.mjs';
 import { createSchedule, fileStore } from '../lib/schedule.mjs';
+import { createRoutes } from '../lib/routes.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.argv[2] || 8124), HOST = process.argv[3] || '0.0.0.0';
@@ -21,6 +22,7 @@ try {
   }
 } catch { /* 沒有 .dev.vars：匿名模式 */ }
 const traffic = createTraffic(env);
+const routes = createRoutes(env, undefined, await fileStore(path.join(ROOT, '.cache', 'routes.json')));
 const schedule = createSchedule(env, undefined, await fileStore(path.join(ROOT, '.cache', 'schedule.json')));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
@@ -33,7 +35,9 @@ http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/traffic') {
     try {
-      const body = JSON.stringify(await traffic.get());
+      const d = await traffic.get();
+      d.routes = routes.lookup(d.ac.map(a => a.cs));               // 航班號 → 航線（已快取的；缺的背景補查）
+      const body = JSON.stringify(d);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
       res.end(body);
     } catch (e) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: String(e) })); }

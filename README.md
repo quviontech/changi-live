@@ -9,15 +9,18 @@
 ## 架構
 
 ```
-瀏覽器 index.html ──GET /api/traffic──▶ 代理（本地 dev-server 或 Cloudflare Worker）
+瀏覽器 index.html ──GET /api/traffic──▶ 本地 dev-server（公開版改為讀 GitHub Actions 錄影 data/traffic.json）
                                           ├─ OpenSky Network  /api/states/all（含地面目標）
-                                          └─ adsb.fi          /api/v3/lat/../lon/../dist/40
+                                          ├─ adsb.fi          /api/v3/lat/../lon/../dist/40
+                                          └─ adsbdb           /v0/callsign/..（航班號 → 航線）
 ```
 
 - `index.html`：單一檔案 3D 場景。右上「● LIVE / ◎ 模擬」切換；模擬模式就是 v1.0.0 的模擬器。
 - `lib/traffic.mjs`：取數據、快取、合併兩個來源（本地與 Worker 共用）。
 - `tools/dev-server.mjs`：本地開發伺服器（Node，無外部套件）。
-- `worker/index.mjs` + `wrangler.toml`：公開版代理（Cloudflare Workers，免費方案即可）。
+- `lib/routes.mjs`：航班號 → 航線（adsbdb），用來判斷抵達／離場。
+- `lib/schedule.mjs`：離港時刻表（選用，AeroDataBox）。
+- `tools/snapshot.mjs` + `.github/workflows/live-snapshot.yml`：公開版的錄影與發佈。
 
 ## 本地執行
 
@@ -46,7 +49,15 @@ OPENSKY_CLIENT_SECRET=你的 client secret
 - GitHub 排程不保證準時，實際延遲通常 5–20 分鐘。
 - 選用：在 repo 的 Settings → Secrets 加入 `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET`，地面數據會更密。
 
-`worker/` 與 `wrangler.toml` 保留作參考（若日後改用接受雲端存取的付費數據源）。
+## 地圖
+
+三條跑道按真實位置與比例：02L（西）、航廈群、02C、Changi East（T5 興建中、02R 平行滑行道、兩條橫越 02C 的連接道）、02R（東）。
+空中航跡按真實經緯度對應；地面滑行貼合場景滑行道；停泊機位為估計。
+
+## 抵達還是離場？
+
+用航班號（呼號）向 [adsbdb](https://www.adsbdb.com) 查航線：目的地是 WSSS＝抵達，出發地是 WSSS＝離場，其他（例如實里達、巴淡）＝不經樟宜。
+查到的航線會長期快取（本地 `.cache/routes.json`；公開版由 Actions 快取保留），列表與卡片會顯示「由 MNL」「往 JED」。
 
 ## 連接各狀態（抵達與離場預測）
 
@@ -71,4 +82,5 @@ OPENSKY_CLIENT_SECRET=你的 client secret
 - [OpenSky Network](https://opensky-network.org)：研究／非商業用途。
 - [adsb.fi](https://adsb.fi)：開放數據 API，個人非商業用途，請遵守速率限制。
 - [AeroDataBox](https://aerodatabox.com)（選用）：離港時刻表。
+- [adsbdb](https://www.adsbdb.com)：航班號 → 航線。
 - 跑道座標：[OurAirports](https://ourairports.com/data/)（公有領域）。

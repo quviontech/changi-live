@@ -341,7 +341,8 @@ const L = {
   LINKS: [82, 24, -22, -88],                         // 內 → 外滑行道連接道（中心 x）
   TD_X: -94, EXIT_X: 74, EXIT_Z: 18, APP_X: -190,     // 著陸點、02C 快速脫離道（裝飾）、進場起點
   RWY2_Z: -88, RWY2_X0: -114, RWY2_X1: 128, EXIT2_X: 118, PAR_Z: -75,   // 02L 與其平行滑行道
-  RWY3_Z: 60,  RWY3_X0: -114, RWY3_X1: 128,
+  RWY3_Z: 184, RWY3_X0: -114, RWY3_X1: 128,          // 02R：按真實位置（02C 以東約 1.8 km，與西側同一比例）
+  PAR3_Z: 171, LINKS3: [-60, 90],                     // 02R 平行滑行道、橫越 02C 連接航廈區的兩條連接道（Changi East）
   WEST_X: -110,                                       // 02L 南端連接滑行道（裝飾）
   // 航廈相對位置仿樟宜：T1 在北、Jewel 在 T1 前方、T2 在東側最接近 02C、
   // T3 在西南以長廊（pier）伸向機坪、T4 獨立在最南端。閘口字母仿樟宜，號碼虛構。
@@ -935,7 +936,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 
 const scene = new THREE.Scene();
 const camera = new THREE.OrthographicCamera(-100, 100, 60, -60, 1, 800);
-const CAM_TARGET = new THREE.Vector3(-5, 0, -13);
+const CAM_TARGET = new THREE.Vector3(-14, 0, 38);
 camera.position.copy(CAM_TARGET).add(new THREE.Vector3(1, 0.82, 1).multiplyScalar(170));
 camera.lookAt(CAM_TARGET);
 const controls = new OrbitControls(camera, canvas);
@@ -975,7 +976,7 @@ const TEX = {
     for (let i = 0; i < 70; i++) { g.fillStyle = ['rgba(60,130,80,.22)', 'rgba(30,90,60,.25)', 'rgba(90,140,70,.14)'][i % 3]; g.fillRect(r()*w - 20, r()*h - 20, 20 + r()*70, 14 + r()*50); }
     for (let y = 0; y < h; y += 32) { g.fillStyle = 'rgba(255,255,255,.035)'; g.fillRect(0, y, w, 16); }
     speckle(g, w, h, r, 1800, 30, 120, 0.10);
-  }, 8.6, 4.2),
+  }, 8.6, 7.5),
   asphalt: canvasTex(256, 256, (g, w, h, r) => { g.fillStyle = '#3a4254'; g.fillRect(0, 0, w, h); speckle(g, w, h, r, 3500, 20, 130, 0.16); }, 24, 1),
   apron: canvasTex(512, 512, (g, w, h, r) => {
     g.fillStyle = '#6d7688'; g.fillRect(0, 0, w, h);
@@ -1187,7 +1188,7 @@ function buildWorld() {
   const sun = new THREE.DirectionalLight(0x9db4ff, 1.6);
   sun.position.set(-60, 110, 70); sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left:-165, right:165, top:120, bottom:-120, near:10, far:400 });
+  Object.assign(sun.shadow.camera, { left:-190, right:190, top:175, bottom:-175, near:10, far:520 });
   sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.05;
   scene.add(hemi, sun);
   Object.assign(world, { hemi, sun, masts: [], pools: [], cones: [] });
@@ -1195,10 +1196,10 @@ function buildWorld() {
   const st = new THREE.Group(); scene.add(st);
   // ground / water
   // 微縮模型底座：草地、沙岸、海面、土層
-  box(st, 276, 1, 170, M.grass, 6, -0.5, -15, { recv:true });
-  box(st, 276, 0.5, 1.6, M.sand, 6, -0.28, 70.6, { recv:true });
-  box(st, 276, 0.7, 19.4, M.water, 6, -0.75, 80.3, { recv:true });
-  box(st, 276, 6, 190, M.soil, 6, -4.05, -5);
+  box(st, 276, 1, 304, M.grass, 6, -0.5, 52, { recv:true });
+  box(st, 276, 0.5, 1.6, M.sand, 6, -0.28, 204.6, { recv:true });
+  box(st, 276, 0.7, 19.4, M.water, 6, -0.75, 214.3, { recv:true });
+  box(st, 276, 6, 324, M.soil, 6, -4.05, 62);
   // 兩條平行跑道（02C 起飛／02L 降落）+ 滑行道 + 機坪
   const RWYS = [[L.RWY_Z, L.RWY_X0, L.RWY_X1], [L.RWY2_Z, L.RWY2_X0, L.RWY2_X1], [L.RWY3_Z, L.RWY3_X0, L.RWY3_X1]];
   for (const [z, x0, x1] of RWYS) box(st, x1 - x0, 0.1, L.RWY_W, M.asphalt, (x0 + x1)/2, 0.05, z, { recv:true });
@@ -1219,8 +1220,37 @@ function buildWorld() {
   }
   box(st, 5.5, 0.08, cz1 - cz0, M.taxi, L.EXIT2_X, 0.04, (cz0 + cz1)/2, { recv:true });   // 02L 脫離道 → 航廈前滑行道
   box(st, 5.5, 0.08, cz1 - cz0, M.taxi, L.WEST_X, 0.04, (cz0 + cz1)/2, { recv:true });     // 02L 南端連接道
-  const rz0 = L.RWY_Z + L.RWY_W/2, rz1 = L.RWY3_Z - L.RWY_W/2;                                // 02C ↔ 02R 連接道
-  for (const x of [L.WEST_X, 40, L.EXIT2_X]) box(st, 5.5, 0.08, rz1 - rz0, M.taxi, x, 0.04, (rz0 + rz1)/2, { recv:true });
+  // Changi East：02R 平行滑行道、橫越 02C 的連接道、02R 快速脫離道（雙向）
+  box(st, twx1 - twx0, 0.08, 5.5, M.taxi, (twx0 + twx1)/2, 0.04, L.PAR3_Z, { recv:true });
+  box(st, twx1 - twx0 - 6, 0.02, 0.22, M.yellow, (twx0 + twx1)/2, 0.09, L.PAR3_Z);
+  for (const x of L.LINKS3) {
+    box(st, 5.5, 0.08, L.PAR3_Z - L.OUT_Z, M.taxi, x, 0.035, (L.PAR3_Z + L.OUT_Z)/2, { recv:true });
+    box(st, 0.22, 0.02, L.PAR3_Z - L.OUT_Z - 6, M.yellow, x, 0.085, (L.PAR3_Z + L.OUT_Z)/2);
+    for (const z of [L.RWY_Z - L.RWY_W/2 - 3, L.RWY_Z + L.RWY_W/2 + 3]) box(st, 5.5, 0.02, 0.4, M.yellow, x, 0.09, z);   // 跑道停止線
+  }
+  const RAMPS3 = [];
+  for (const xs of [0, 50]) for (const d of [1, -1]) {
+    const dx = 22*d, dz = L.PAR3_Z - L.RWY3_Z, len = Math.hypot(dx, dz), ry = Math.atan2(-dz, dx);
+    box(st, len + 4, 0.085, 5.5, M.taxi, xs + dx/2, 0.045, L.RWY3_Z + dz/2, { ry, recv:true });
+    box(st, len, 0.02, 0.22, M.yellow, xs + dx/2, 0.1, L.RWY3_Z + dz/2, { ry });
+    RAMPS3.push([xs, dx]);
+  }
+  { // 第五航廈（興建中）：工地、圍板、未完成結構、塔式起重機
+    const T5 = { x: 15, z: 112, w: 110, d: 52 };
+    M.dirt = M.dirt || lam(0x8a7458); M.hoard = M.hoard || lam(0xd8dde4);
+    box(st, T5.w, 0.08, T5.d, M.dirt, T5.x, 0.04, T5.z, { recv:true });
+    for (const [x, z, w, d] of [[T5.x, T5.z - T5.d/2, T5.w, 0.3], [T5.x, T5.z + T5.d/2, T5.w, 0.3], [T5.x - T5.w/2, T5.z, 0.3, T5.d], [T5.x + T5.w/2, T5.z, 0.3, T5.d]])
+      box(st, w, 1.3, d, M.hoard, x, 0.65, z, { cast:true });
+    box(st, 64, 4.5, 16, M.concrete, T5.x - 4, 2.25, T5.z - 6, { cast:true, recv:true });
+    box(st, 14, 3, 34, M.concrete, T5.x + 30, 1.5, T5.z + 4, { cast:true, recv:true });
+    for (let k = 0; k < 9; k++) box(st, 0.5, 7, 0.5, M.rail, T5.x - 34 + k*8, 3.5, T5.z + 12);
+    for (const [cx, cz, ry] of [[T5.x - 30, T5.z + 18, 0.6], [T5.x + 8, T5.z - 18, -0.9], [T5.x + 40, T5.z + 20, 2.2]]) {
+      box(st, 0.7, 20, 0.7, M.vehY, cx, 10, cz, { cast:true });
+      const jib = new THREE.Group(); jib.position.set(cx, 19.6, cz); jib.rotation.y = ry; st.add(jib);
+      box(jib, 26, 0.5, 0.6, M.vehY, 8, 0, 0, { cast:true }); box(jib, 3, 1.2, 1.2, M.dark, -6, -0.2, 0);
+      box(jib, 0.08, 9, 0.08, M.dark, 16, -4.6, 0);
+    }
+  }
   box(st, 196, 0.06, 37, M.apron, -2, 0.03, -12, { recv:true });
   box(st, twx1 - twx0, 0.08, 5.5, M.taxi, (twx0 + twx1)/2, 0.04, L.PAR_Z, { recv:true });     // 02L 平行滑行道
   box(st, twx1 - twx0 - 6, 0.02, 0.22, M.yellow, (twx0 + twx1)/2, 0.09, L.PAR_Z);
@@ -1268,6 +1298,9 @@ function buildWorld() {
   for (const h of L.HOLDS) for (const s of [-1, 1]) pts.push([h.x + s*3.3, L.HOLD_Z + 2.3, 0xffc857]);   // 等待點黃燈
   for (const cx of [L.WEST_X, L.EXIT2_X]) for (let z = cz0 + 4; z <= L.TWY_Z - 5; z += 8) for (const s of [-1, 1]) pts.push([cx + s*3.3, z, 0x4f8dff]);
   for (let x = L.WEST_X + 4; x <= L.EXIT2_X - 5; x += 8) for (const s of [-1, 1]) pts.push([x, L.PAR_Z + s*3.3, 0x4f8dff]);
+  for (let x = L.WEST_X + 4; x <= L.EXIT2_X - 5; x += 8) for (const sd of [-1, 1]) pts.push([x, L.PAR3_Z + sd*3.3, 0x4f8dff]);
+  for (const x of L.LINKS3) for (let z = L.OUT_Z + 6; z <= L.PAR3_Z - 6; z += 8) if (Math.abs(z - L.RWY_Z) > 7) for (const sd of [-1, 1]) pts.push([x + sd*3.3, z, 0x4f8dff]);
+  for (const [xs, dx] of RAMPS3) for (let k = 0; k <= 5; k++) pts.push([xs + dx*k/5, L.RWY3_Z + (L.PAR3_Z - L.RWY3_Z)*k/5, 0x3dff8a]);
   for (const e of RAMPS) for (let k = 0; k <= 5; k++) pts.push([e.xs + 22*k/5, L.RWY2_Z + (L.PAR_Z - L.RWY2_Z)*k/5, 0x3dff8a]);   // 脫離道綠色中線燈
   const lights = new THREE.InstancedMesh(G.dot, M.lights, pts.length), col = new THREE.Color();
   pts.forEach((p, i) => { o.position.set(p[0], 0.3, p[1]); o.scale.setScalar(1); o.updateMatrix(); lights.setMatrixAt(i, o.matrix); lights.setColorAt(i, col.setHex(p[2])); });
@@ -1387,7 +1420,8 @@ function buildWorld() {
   label('JEWEL', '星耀樟宜（示意）', JX, 12, JZ);
   label('02L', '降落跑道', -96, 7, L.RWY2_Z - 9);
   label('02C', '起飛跑道', -78, 7, L.RWY_Z + 9);
-  label('02R', '示意 · 未營運', -96, 7, L.RWY3_Z + 9);
+  label('02R', 'Changi East', -96, 7, L.RWY3_Z + 9);
+  label('T5', '第五航廈（興建中）', 15, 12, 112);
   { // 指北針：箭頭指向 +x（北）
     const n = new THREE.Mesh(new THREE.ConeGeometry(2.4, 7, 3), M.yellow);
     n.rotation.z = -Math.PI/2; n.position.set(-121, 0.6, -86 + 30); st.add(n);
@@ -1654,7 +1688,7 @@ function applyLook() {
 }
 function resize() {
   const w = Math.max(1, stage.clientWidth), h = Math.max(1, stage.clientHeight), aspect = w/h;
-  const halfH = Math.max(68, (aspect < 1 ? 162 : 134)/aspect);   // 直向螢幕要容下整條跑道           // 窄螢幕時仍能看到整條跑道
+  const halfH = Math.max(68, (aspect < 1 ? 205 : 172)/aspect);   // 直向螢幕要容下整條跑道           // 窄螢幕時仍能看到整條跑道
   camera.left = -halfH*aspect; camera.right = halfH*aspect; camera.top = halfH; camera.bottom = -halfH;
   camera.updateProjectionMatrix();
   const pr = ui.lite ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -1940,7 +1974,7 @@ const PHASE = {   // 標籤、徽章色、排序
   departure: ['離場爬升', 'DEPARTING', 4], taxi: ['滑行中', 'TAXI', 5], parked: ['停泊', 'PARKED', 6], local: ['機場附近', 'HOLD', 7], enroute: ['航路中', 'INBOUND', 8],
 };
 const PH_COL = { landing: '#e58bff', approach: '#c89bff', takeoff: '#ff6b6b', departure: '#ff9a6b', runway: '#ffc857', taxi: '#5ad1e6', parked: '#8fa3c8', local: '#9fb3d1', enroute: '#6f83ad' };
-const LIVE = { ac: new Map(), events: [], seq: 0, landed: 0, departed: 0, sources: null, err: null, okAt: 0, fetching: false, flow: [], dataT: 0, replay: null, nextReplay: null, quiet: false };
+const LIVE = { routes: {}, ac: new Map(), events: [], seq: 0, landed: 0, departed: 0, sources: null, err: null, okAt: 0, fetching: false, flow: [], dataT: 0, replay: null, nextReplay: null, quiet: false };
 const angDiff = (a, b) => { let d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
 const sgtTime = (ms, sec) => new Date(ms).toLocaleTimeString('en-GB', { timeZone: 'Asia/Singapore', hour12: false, hour: '2-digit', minute: '2-digit', ...(sec ? { second: '2-digit' } : {}) });
 
@@ -1950,6 +1984,8 @@ const LIVE_NET = [
   [[L.EXIT2_X, L.PAR_Z], [L.EXIT2_X, L.TWY_Z]], [[L.WEST_X, L.PAR_Z], [L.WEST_X, L.TWY_Z]],
   ...L.HOLDS.map(h => [[h.x, L.TWY_Z], [h.x, L.HOLD_Z]]), ...L.LINKS.map(c => [[c + 8, L.TWY_Z], [c - 8, L.OUT_Z]]),
   ...EXITS.filter(e => e.fast).map(e => [[e.xs, L.RWY2_Z], [e.xs + 22, L.PAR_Z]]),
+  [[L.WEST_X, L.PAR3_Z], [L.EXIT2_X, L.PAR3_Z]], ...L.LINKS3.map(x => [[x, L.PAR3_Z], [x, L.OUT_Z]]),
+  ...[0, 50].flatMap(xs => [[[xs, L.RWY3_Z], [xs + 22, L.PAR3_Z]], [[xs, L.RWY3_Z], [xs - 22, L.PAR3_Z]]]),
 ];
 const LIVE_SPOTS = [...L.STANDS.map(s => ({ x: s.x, z: s.z, name: s.name, term: s.term })),
   ...[[104, -6], [104, -21], [-101, -6], [-101, -21]].map(([x, z], i) => ({ x, z, name: 'R' + (i + 1), term: '遠端' }))];
@@ -1974,6 +2010,8 @@ function classify(t) {
   t.g = g; t.dist = Math.hypot(g.e - GEO.arp[0], g.n - GEO.arp[1])/1000;
   t.brg = (Math.atan2(g.e - GEO.arp[0], g.n - GEO.arp[1])*180/Math.PI + 360) % 360;
   const pre = t.cs.slice(0, 3);
+  t.route = LIVE.routes[t.cs] || null;                                         // 由航班號查到的航線：到 WSSS＝抵達、由 WSSS＝離場
+  t.dir = t.route ? (t.route.d === 'WSSS' ? 'arr' : t.route.o === 'WSSS' ? 'dep' : 'other') : null;
   t.airline = AIRLINES_LIVE[pre] ? { name: AIRLINES_LIVE[pre][0], color: AIRLINES_LIVE[pre][1] } : null;
   if (t.kind === undefined) t.kind = t.gnd && !t.type && !t.airline && !/^[A-Z]{3}\d{1,4}[A-Z]?$/.test(t.cs) ? 'veh'
     : t.gnd && (t.cat === 17 || t.cat === 18 || t.cat === 'C1' || t.cat === 'C2') ? 'veh' : 'ac';
@@ -2015,7 +2053,7 @@ function classify(t) {
     t.tx = Math.max(L.RWY_X0 - 6, Math.min(L.RWY_X1 + 6, g.x)); t.tz = rw.z;
     t.vx = (angDiff(t.trk, GEO.rb*180/Math.PI) < 90 ? 1 : -1)*t.gs*GEO.SX;
   } else if (ph === 'taxi') {
-    const s = snapNet(Math.max(-108, Math.min(116, g.x)), Math.max(-92, Math.min(36, g.z)));
+    const s = snapNet(Math.max(-108, Math.min(116, g.x)), Math.max(-92, Math.min(L.PAR3_Z + 4, g.z)));
     const [vx, vz] = GEO.vel(t.trk, t.gs, g), sg = vx*s.ux + vz*s.uz >= 0 ? 1 : -1;
     t.tx = s.x; t.tz = s.z; t.vx = s.ux*sg*t.gs*GEO.SX; t.vz = s.uz*sg*t.gs*GEO.SX;
   } else {                                                                  // 停泊：黏著分配最近的空機位
@@ -2062,6 +2100,7 @@ async function pollLive() {
       if (!cur || cur.key !== j.recorded[0]) LIVE.nextReplay = { key: j.recorded[0], frames: j.frames, i: 0, t0: 0, pass: 0 };
       if (!LIVE.replay) startReplay();
     } else ingestLive(j, performance.now());
+    if (j.routes) Object.assign(LIVE.routes, j.routes);                             // 航班號 → 航線
     LIVE.err = null; LIVE.okAt = Date.now();
   } catch (e) { LIVE.err = String(e.message || e); }
   finally { LIVE.fetching = false; }
@@ -2119,7 +2158,9 @@ function liveFlow() {
 function estimateETOT(t, vt) {
   const f = t.fails || 0, sc = t.sched, j = (hashStr(t.hex) % 1000)/1000;
   if (sc) { const off = sc.est || sc.sched; if (off > vt - 45*60000) return { etot: Math.max(off + TAXI_OUT_MS, vt + 60000) + f*10*60000, src: 'sched' }; }
+  if (t.dir === 'dep' && t.phase === 'taxi') return { etot: vt + 4*60000 + f*5*60000, src: 'route' };                   // 航線＝離場且在滑行：正前往跑道
   if (t.landedAt) return t.phase === 'parked' ? { etot: t.landedAt + (75 + j*30)*60000 + f*10*60000, src: 'heur' } : null;   // 剛著陸：過站後
+  if (t.dir === 'arr' && t.phase === 'parked') return { etot: (t.parkedSince || vt) + (75 + j*30)*60000 + f*10*60000, src: 'route' };   // 抵達航班停泊：過站後
   if (t.pushedAt) return { etot: t.pushedAt + 6*60000 + f*5*60000, src: 'heur' };                                          // 已見後推：準備起飛
   if (t.phase === 'parked') return { etot: (t.parkedSince || vt) + (15 + j*40)*60000 + f*10*60000, src: 'heur' };
   return null;                                                                                                              // 滑行中但不知是到是離：不預測
@@ -2180,7 +2221,7 @@ function pickStand(t) {                                                         
   return pool[hashStr(t.hex) % pool.length];
 }
 function arrLegs(t, rwKey, north, spot, air) {
-  const sp = spotOf(spot), rz = rwKey === 'L' ? L.RWY2_Z : L.RWY_Z, legs = [];
+  const sp = spotOf(spot), rz = rwKey === 'L' ? L.RWY2_Z : rwKey === 'R' ? L.RWY3_Z : L.RWY_Z, legs = [];
   let cx;
   if (air) {                                                                     // 由目前位置沿進場線飛到著陸點，時間按真實距離／地速
     const tdx = north ? L.RWY_X0 + 24 : L.RWY_X1 - 24;
@@ -2192,6 +2233,7 @@ function arrLegs(t, rwKey, north, spot, air) {
   if (t.gnd && !(t.phase === 'runway' || t.phase === 'landing')) {               // 已在滑行：直接滑入
     tx = [[t.tx, t.tz]];
     if (Math.abs(t.tz - L.PAR_Z) < 3) { const ex = t.tx > 0 ? L.EXIT2_X : L.WEST_X; tx.push([ex, L.PAR_Z], [ex, L.TWY_Z]); }
+    else if (t.tz > L.RWY_Z) { const lx = L.LINKS3.reduce((a, b) => Math.abs(b - t.tx) < Math.abs(a - t.tx) ? b : a); tx.push([lx, Math.min(t.tz, L.PAR3_Z)], [lx, L.OUT_Z], [lx, L.TWY_Z]); }
     else if (Math.abs(t.tz - L.TWY_Z) > 1.5) tx.push([t.tx, L.TWY_Z]);
   } else if (rwKey === 'L') {
     if (north) {
@@ -2199,6 +2241,12 @@ function arrLegs(t, rwKey, north, spot, air) {
       if (e != null) { roll = [[cx, rz], [e, rz], [e + 22, L.PAR_Z], [e + 30, L.PAR_Z]]; tx = [[e + 30, L.PAR_Z], [L.EXIT2_X, L.PAR_Z], [L.EXIT2_X, L.TWY_Z]]; }
       else { roll = [[cx, rz], [L.EXIT2_X, rz], [L.EXIT2_X, L.PAR_Z]]; tx = [[L.EXIT2_X, L.PAR_Z], [L.EXIT2_X, L.TWY_Z]]; }
     } else { roll = [[cx, rz], [L.WEST_X, rz], [L.WEST_X, L.PAR_Z]]; tx = [[L.WEST_X, L.PAR_Z], [L.WEST_X, L.TWY_Z]]; }
+  } else if (rwKey === 'R') {                                                  // 02R：快速脫離 → 平行滑行道 → 橫越 02C → 航廈區
+    const d = north ? 1 : -1, xs = north ? [0, 50].find(v => v > cx + 25) : [50, 0].find(v => v < cx - 25);
+    const ex = xs != null ? xs + d*30 : (north ? L.RWY3_X1 - 10 : L.RWY3_X0 + 10);
+    roll = xs != null ? [[cx, rz], [xs, rz], [xs + d*22, L.PAR3_Z], [ex, L.PAR3_Z]] : [[cx, rz], [ex, rz], [ex, L.PAR3_Z]];
+    const lx = L.LINKS3.reduce((a, b) => Math.abs(b - sp.x) < Math.abs(a - sp.x) ? b : a);
+    tx = [[ex, L.PAR3_Z], [lx, L.PAR3_Z], [lx, L.OUT_Z], [lx, L.TWY_Z]];
   } else if (north) {
     const ex = cx < L.EXIT_X - 25 ? L.EXIT_X : 118; roll = [[cx, rz], [ex, rz], [ex, L.OUT_Z]]; tx = [[ex, L.OUT_Z], [ex, L.TWY_Z]];
   } else {
@@ -2212,13 +2260,17 @@ function arrLegs(t, rwKey, north, spot, air) {
 }
 function makeArrPlan(t) {
   if (!t.g) return null;
-  const rw = t.rwObj || GEO.runways.slice(0, 2).reduce((a, b) => Math.abs(t.g.d - b.d) < Math.abs(t.g.d - a.d) ? b : a);
-  const rwKey = rw.z === L.RWY2_Z ? 'L' : 'C', north = angDiff(t.trk, GEO.rb*180/Math.PI) < 90;
+  // 跑道與方向：近距離（8 km 內）且已對正跑道才用本身航向；較遠可能仍在雷達引導（例如順風邊），改用目前運行方向
+  const rbd = GEO.rb*180/Math.PI, near = t.dist < 8, aligned = angDiff(t.trk, rbd) < 35 || angDiff(t.trk, rbd + 180) < 35;
+  const nr = GEO.runways.reduce((a, b) => Math.abs(t.g.d - b.d) < Math.abs(t.g.d - a.d) ? b : a);
+  const rw = t.rwObj || (near || Math.abs(t.g.d - nr.d) < 400 ? nr : GEO.runways[0]);
+  const north = t.gnd || (near && aligned) ? angDiff(t.trk, rbd) < 90 : liveFlow() === '02';
+  const rwKey = rw.z === L.RWY2_Z ? 'L' : rw.z === L.RWY3_Z ? 'R' : 'C';
   if (t.predSpot == null || spotBusy(t.predSpot, t)) t.predSpot = pickStand(t);
   if (t.predSpot == null) return null;
   const legs = arrLegs(t, rwKey, north, t.predSpot, !t.gnd), air = legs[0].mode === 'air' ? legs[0].dur : 0;
   const keep = t.pred && t.pred.kind === 'arr' ? t.pred : {};                    // 保留已記錄的里程碑，避免重複事件
-  return { kind: 'arr', legs, start: t.fixAt, landAt: t.fixAt + air*1000, rw: rwName(rw, t.trk), spot: t.predSpot,
+  return { kind: 'arr', legs, start: t.fixAt, landAt: t.fixAt + air*1000, rw: rw.n[north ? 0 : 1], spot: t.predSpot,
     evLand: keep.evLand, evTin: keep.evTin, src: 'heur' };
 }
 
@@ -2263,8 +2315,9 @@ function predUpdate(t) {
   if (prev === 'parked' && ph === 'taxi') t.pushedAt = vt;
   t.sched = SCHED.byCs.get(normCs(t.cs)) || null;
   // 抵達：進場中、著陸滑跑、或已知剛著陸而在滑行 → 每次新數據都由真實狀態重新接上
-  const arriving = !t.gnd ? (ph === 'approach' || ph === 'landing') && t.dist < 30
-    : !!t.landedAt && !t.pushedAt && (ph === 'runway' || ph === 'landing' || ph === 'taxi');
+  const arriving = t.dir === 'dep' || t.dir === 'other' ? false                // 航線顯示是離場或往其他機場（例如實里達、巴淡）：不當抵達
+    : !t.gnd ? (ph === 'approach' || ph === 'landing') && t.dist < 30
+    : (!!t.landedAt || t.dir === 'arr') && !t.pushedAt && (ph === 'runway' || ph === 'landing' || ph === 'taxi');
   if (arriving) { t.pred = makeArrPlan(t); return; }
   const P = t.pred;
   if (P && P.kind === 'arr') { t.pred = null; if (ph === 'parked' && t.predSpot != null && t.spot == null) t.spot = t.predSpot; }
@@ -2318,7 +2371,7 @@ function predText(t) {
   const P = t.pred; if (!P) return '';
   if (P.kind === 'arr') { const sp = spotOf(P.spot); return `預計 ${sgtTime(P.landAt)} 著陸 ${P.rw} · 滑行至 ${sp.term} ${sp.name}（預測）`; }
   const sc = t.sched;
-  return `預計起飛 ${sgtTime(P.etot)} · ${P.rw}（${P.src === 'sched' ? '時刻表' : '估算'}）` + (sc && (sc.term || sc.gate) ? ` · ${sc.term ? 'T' + sc.term : ''}${sc.gate ? ' 閘口 ' + sc.gate : ''}` : '');
+  return `預計起飛 ${sgtTime(P.etot)} · ${P.rw}（${P.src === 'sched' ? '時刻表' : P.src === 'route' ? '航線推算' : '估算'}）` + (sc && (sc.term || sc.gate) ? ` · ${sc.term ? 'T' + sc.term : ''}${sc.gate ? ' 閘口 ' + sc.gate : ''}` : '');
 }
 function livePredRoute(t) {                                                       // 選取時的地面路線光帶（剩餘部分）
   const P = t.pred, pts = []; if (!P) return { pts, kind: null };
@@ -2431,6 +2484,11 @@ function drawRadar() {
 
 /* ---------- LIVE 面板（由 LIVE 狀態推導） ---------- */
 const COMPASS = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+function routeTxt(t, short) {
+  const r = t.route; if (!r) return '';
+  if (short) return t.dir === 'arr' ? `由 ${r.oi || r.o}` : t.dir === 'dep' ? `往 ${r.di || r.d}` : `${r.oi || r.o}→${r.di || r.d}`;
+  return t.dir === 'arr' ? `由 ${r.on || ''} ${r.oi || r.o || ''}`.trim() : t.dir === 'dep' ? `往 ${r.dn || ''} ${r.di || r.d || ''}`.trim() : `${r.on || r.o} → ${r.dn || r.d}（不經樟宜）`;
+}
 function liveWhere(t) {
   if (t.pp && t.pred && t.pred.kind === 'arr' && (t.pp.mode === 'tin' || t.pp.mode === 'park')) { const sp = LIVE_SPOTS[t.pred.spot]; return `${t.pp.mode === 'tin' ? '滑行往 ' : ''}${sp.term} · ${sp.name}（預測）`; }
   if (t.pp && t.pred && t.pred.kind === 'arr' && t.pp.mode === 'land') return `跑道 ${t.pred.rw}（預測）`;
@@ -2450,7 +2508,7 @@ function renderLive() {
     : age == null ? '連線中…' : `即時 · ${age} 秒前更新`); tp.className = LIVE.err ? 'paused' : '';
   const rows = liveRows();
   const html = rows.map(t => {
-    const al = t.airline ? t.airline.name : (t.reg || '—'), p = PHASE[t.phase], pl = predLabel(t);
+    const al = (t.airline ? t.airline.name : (t.reg || '—')) + (t.route ? ' · ' + routeTxt(t, true) : ''), p = PHASE[t.phase], pl = predLabel(t);
     const altTxt = t.gnd ? `地面 · ${Math.round(t.gs/0.514444)} kt` : `${Math.round((t.alt || 0)/0.3048/100)*100} ft · ${Math.round(t.gs/0.514444)} kt`;
     return `<tr class="row${ui.selected === 'L:' + t.hex ? ' sel' : ''}" data-hex="${t.hex}"><td><div class="fl num">${t.cs || t.hex.toUpperCase()}</div><div class="sub">${al}</div></td>` +
       `<td><div class="d">${t.type || '—'}</div><div class="sub num">${altTxt}</div></td><td class="s">${liveWhere(t)}</td><td><span class="badge b-${pl ? pl.cls : p[1]}">${pl ? pl.txt : p[0]}</span></td></tr>`;
@@ -2492,7 +2550,7 @@ function renderLive() {
   if (sel) {
     card.style.display = 'block';
     setText($('cFlight'), sel.cs || sel.reg || sel.hex.toUpperCase());
-    setText($('cAirline'), `${sel.airline ? sel.airline.name : '未知航空公司'}${sel.sched ? ' · 往 ' + (sel.sched.destName || sel.sched.dest || '') + (sel.sched.num ? '（' + sel.sched.num + '）' : '') : ''} · 即時數據`);
+    setText($('cAirline'), `${sel.airline ? sel.airline.name : '未知航空公司'}${sel.route ? ' · ' + routeTxt(sel) : ''}${!sel.route && sel.sched ? ' · 往 ' + (sel.sched.destName || sel.sched.dest || '') + (sel.sched.num ? '（' + sel.sched.num + '）' : '') : ''} · 即時數據`);
     const spl = predLabel(sel); setText($('cState'), spl ? spl.txt : PHASE[sel.phase][0] + (sel.rw ? ' · 跑道 ' + sel.rw : ''));
     setText($('cDest'), `${sel.type || '未知機型'}${sel.reg ? ' · ' + sel.reg : ''}`);
     setText($('cStand'), sel.gnd ? `地面 · ${Math.round(sel.gs/0.514444)} kt` : `${Math.round((sel.alt || 0)/0.3048)} ft · ${Math.round(sel.gs/0.514444)} kt · ${Math.round((sel.vr || 0)/0.00508)} ft/min`);
@@ -2564,7 +2622,7 @@ window.__changiDemo = {
   screenOf(id) { const g = id === 'special' ? specialView.g : planeViews[id].g; const v = g.position.clone(); v.y += 1.5; v.project(camera);
     const r = canvas.getBoundingClientRect(); return { x: r.left + (v.x+1)/2*r.width, y: r.top + (1-v.y)/2*r.height }; },
   camera, controls, renderer, composer: () => composer,
-  live: LIVE, liveNow, sched: SCHED,
+  live: LIVE, liveNow, sched: SCHED, geo: GEO, makeArrPlan, predPose,
 };
 </script>
 </body>
