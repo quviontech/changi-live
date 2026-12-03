@@ -2072,6 +2072,8 @@ const GNET = (() => {
 const GROUND_MODES = new Set(['push', 'taxi', 'hold', 'line', 'tin', 'park']);
 const cleanPts = pts => { const q = []; for (const v of pts) if (!q.length || Math.hypot(v[0] - q[q.length - 1][0], v[1] - q[q.length - 1][1]) > 0.3) q.push(v); return q; };
 /** 地面跟隨：顯示位置沿路網追上目標（真實定位或預測），有加減速，不會直線穿過草地 */
+// 機位導入線（機位 → 內滑行道）：只有在這裡向滑行道移動才算後推；02L 平行滑行道經航廈之間的連接道（例如 EXIT2_X）不算
+const onStandLane = (x, z) => z < L.TWY_Z - 1 && LIVE_SPOTS.some(s => Math.abs(s.x - x) < 1.5 && z > s.z - 1.5);
 function groundFollow(t, px, pz, hT, dt, fast) {
   let G = t.gm;
   const T = GNET.snap(px, pz);
@@ -2093,7 +2095,7 @@ function groundFollow(t, px, pz, hT, dt, fast) {
   let back = false;
   if (G.path && rem > 0.05) {
     const a = pathAt(G.path, G.s), dh = Math.abs(((Math.atan2(a.tx, a.tz) - G.h + 3*Math.PI) % (2*Math.PI)) - Math.PI);
-    back = dh > 2.1 && rem < 25 && !(a.z < L.TWY_Z - 1 && a.tz > 0.3);     // 目標稍為在後方（數據抖動）：慢慢退後，不掉頭
+    back = dh > 2.1 && rem < 25 && !(onStandLane(a.x, a.z) && a.tz > 0.3);     // 目標稍為在後方（數據抖動）：慢慢退後，不掉頭
   }
   const vmax = back ? 1.5 : fast ? 40 : 14;
   const vd = rem < 0.2 ? 0 : Math.min(vmax, vT + rem*0.6);
@@ -2103,8 +2105,8 @@ function groundFollow(t, px, pz, hT, dt, fast) {
     const a = pathAt(G.path, G.s); G.x = a.x; G.z = a.z;
     if (G.v > 0.3 && !back) {
       // 後推：機尾先行 —— 由機位退出到滑行道、並在滑行道上短距離轉向；之後停下再向前滑行
-      if (t.pushing || (a.z < L.TWY_Z - 1 && a.tz > 0.3)) { if (G.pushX == null) G.pushX = a.x; }
-      else if (G.pushX != null && !t.pushing && (a.z >= L.TWY_Z + 2 || Math.abs(a.x - G.pushX) > 14)) G.pushX = null;
+      if (t.pushing || (onStandLane(a.x, a.z) && a.tz > 0.3)) { if (G.pushX == null) G.pushX = a.x; }
+      else if (G.pushX != null && !t.pushing && (a.z >= L.TWY_Z + 2 || Math.abs(a.x - G.pushX) > 14 || (a.z < L.TWY_Z - 1 && !onStandLane(a.x, a.z)))) G.pushX = null;
       const fwd = Math.atan2(a.tx, a.tz); G.h = G.pushX != null ? fwd + Math.PI : fwd;
     } else if (rem < 1) { G.pushX = null; if (hT != null && pz < L.TWY_Z - 1) G.h = hT; }   // 停下：只有停入機位才轉向機位方向
   } else if (hT != null && G.v < 0.3 && pz < L.TWY_Z - 1) G.h = hT;
