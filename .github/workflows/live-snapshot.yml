@@ -25,10 +25,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Restore schedule cache
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: schedule-${{ github.run_id }}
+          restore-keys: schedule-
       - name: Record traffic snapshot
         env:
           OPENSKY_CLIENT_ID: ${{ secrets.OPENSKY_CLIENT_ID }}
           OPENSKY_CLIENT_SECRET: ${{ secrets.OPENSKY_CLIENT_SECRET }}
+          AERODATABOX_KEY: ${{ secrets.AERODATABOX_KEY }}
         run: node tools/snapshot.mjs site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

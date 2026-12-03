@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTraffic } from '../lib/traffic.mjs';
+import { createSchedule, fileStore } from '../lib/schedule.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.argv[2] || 8124), HOST = process.argv[3] || '0.0.0.0';
@@ -20,10 +21,16 @@ try {
   }
 } catch { /* 沒有 .dev.vars：匿名模式 */ }
 const traffic = createTraffic(env);
+const schedule = createSchedule(env, undefined, await fileStore(path.join(ROOT, '.cache', 'schedule.json')));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/api/schedule') {
+    const body = JSON.stringify(await schedule.get());
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    res.end(body); return;
+  }
   if (url.pathname === '/api/traffic') {
     try {
       const body = JSON.stringify(await traffic.get());
@@ -33,7 +40,7 @@ http.createServer(async (req, res) => {
     return;
   }
   let p = path.normalize(path.join(ROOT, decodeURIComponent(url.pathname)));
-  if (!p.startsWith(ROOT) || /[\\/]\.(dev\.vars|git)/.test(p)) { res.writeHead(403); res.end(); return; }
+  if (!p.startsWith(ROOT) || /[\\/]\.(dev\.vars|git|cache)/.test(p)) { res.writeHead(403); res.end(); return; }
   if (fs.existsSync(p) && fs.statSync(p).isDirectory()) p = path.join(p, 'index.html');
   fs.readFile(p, (err, data) => {
     if (err) { res.writeHead(404); res.end('not found'); return; }

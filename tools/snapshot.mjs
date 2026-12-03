@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTraffic } from '../lib/traffic.mjs';
+import { createSchedule, fileStore } from '../lib/schedule.mjs';
 
 const OUT = path.resolve(process.argv[2] || 'site');
 const FRAMES = Number(process.env.SNAP_FRAMES || 18), STEP = Number(process.env.SNAP_STEP_S || 10)*1000;
@@ -30,3 +31,7 @@ fs.writeFileSync(path.join(OUT, 'data', 'traffic.json'), JSON.stringify({
   snapshot: true, recorded: ok.length ? [ok[0].now, ok[ok.length - 1].now] : [Date.now(), Date.now()], frames: ok,
 }));
 console.log(`wrote ${ok.length} frames → ${path.join(OUT, 'data', 'traffic.json')}`);
+// 時刻表（選用）：.cache/schedule.json 由 actions/cache 跨次保留，3 小時才向 AeroDataBox 取一次
+const sched = await createSchedule(process.env, undefined, await fileStore(path.resolve('.cache', 'schedule.json'))).get();
+fs.writeFileSync(path.join(OUT, 'data', 'schedule.json'), JSON.stringify(sched));
+console.log(`schedule: ${sched.ok ? sched.flights.length + ' departures' : sched.err}`);

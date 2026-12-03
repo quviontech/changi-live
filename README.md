@@ -48,8 +48,18 @@ OPENSKY_CLIENT_SECRET=你的 client secret
 
 `worker/` 與 `wrangler.toml` 保留作參考（若日後改用接受雲端存取的付費數據源）。
 
+## 起飛預測（估計起飛時間 → 路線 → 起飛）
+
+- 有時刻表時：預計離開機位時間（AeroDataBox）+ 約 8 分鐘滑行 = 估計起飛時間。
+  在 `.dev.vars` 加 `AERODATABOX_KEY=...`（RapidAPI），或在 repo Secrets 加 `AERODATABOX_KEY`。免費額度少，所以每 3 小時才取一次。
+- 沒有時刻表時估算：剛著陸的飛機約 75–105 分鐘後起飛；停泊中的飛機約 15–55 分鐘後；見到開始滑行則數分鐘內起飛。
+- 依估計時間生成場景路線：後推 → 內／外滑行道 → 等待點 → 進入跑道 → 起飛（方向跟隨目前運行方向 02／20）。
+- 只在該機的真實數據變舊（例如延遲重播的錄影空檔）時播放預測動畫，畫面、事件與卡片都標明「預測」；
+  新的真實數據一到就以真實為準，與預測矛盾（例如仍在機位）會修正並改為稍後。
+
 ## 數據來源與條款
 
 - [OpenSky Network](https://opensky-network.org)：研究／非商業用途。
 - [adsb.fi](https://adsb.fi)：開放數據 API，個人非商業用途，請遵守速率限制。
+- [AeroDataBox](https://aerodatabox.com)（選用）：離港時刻表。
 - 跑道座標：[OurAirports](https://ourairports.com/data/)（公有領域）。

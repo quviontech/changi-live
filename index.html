@@ -144,6 +144,7 @@
   #evlist li[data-plane]:hover{background:#122040}
   #evlist time{color:var(--muted);flex:none;width:44px}
   #evlist li:first-child{color:#fff}
+  #evlist .k-pred span{color:#a9b8d6;font-style:italic}
   #evlist .k-dep{color:var(--green)} #evlist .k-rwy{color:var(--amber)} #evlist .k-egg{color:var(--violet)} #evlist .k-arr{color:var(--cyan)}
 
   /* ---------- stage ---------- */
@@ -1811,11 +1812,13 @@ const ROUTE_COL = { dep: new THREE.Color(1.0, 0.6, 0.18), arr: new THREE.Color(0
 const route = { t: -1e9, n: 0, kind: null, id: null };
 const _rc = new THREE.Color(), _ro = new THREE.Object3D();
 function syncRoute(nowMs) {
-  const p = typeof ui.selected === 'number' ? sim.planes[ui.selected] : null;
-  if (!p) { routeMesh.count = 0; routeEnd.visible = false; route.id = null; return; }
-  if (route.id !== p.id || nowMs - route.t > 120) {                  // 每 120ms 依最新狀態重算路線
-    route.t = nowMs; route.id = p.id;
-    const r = routeOf(sim, p), n = Math.min(ROUTE_MAX, r.pts.length/2);
+  const p = ui.mode === 'sim' && typeof ui.selected === 'number' ? sim.planes[ui.selected] : null;
+  const lp = !p && ui.mode === 'live' && typeof ui.selected === 'string' && ui.selected.startsWith('L:') ? LIVE.ac.get(ui.selected.slice(2)) : null;
+  if (!p && !(lp && lp.pred)) { routeMesh.count = 0; routeEnd.visible = false; route.id = null; return; }
+  const rid = p ? p.id : 'L' + lp.hex;
+  if (route.id !== rid || nowMs - route.t > 120) {                  // 每 120ms 依最新狀態重算路線
+    route.t = nowMs; route.id = rid;
+    const r = p ? routeOf(sim, p) : livePredRoute(lp), n = Math.min(ROUTE_MAX, r.pts.length/2);
     route.n = r.kind ? n : 0; route.kind = r.kind;
     const sz = Math.min(2.2, Math.max(1, 2/camera.zoom));            // 縮小視角時光點放大，保持可見
     for (let i = 0; i < route.n; i++) { _ro.position.set(r.pts[i*2], 0.17, r.pts[i*2 + 1]); _ro.scale.setScalar(sz); _ro.updateMatrix(); routeMesh.setMatrixAt(i, _ro.matrix); }
@@ -1959,9 +1962,9 @@ function snapNet(x, z) {
   }
   return best;
 }
-function liveEvent(kind, text, hex) {
+function liveEvent(kind, text, hex, tms) {
   if (LIVE.quiet) return;                                                   // 循環重播時不重複記事件
-  LIVE.events.push({ seq: ++LIVE.seq, t: LIVE.dataT || Date.now(), kind, text, hex });
+  LIVE.events.push({ seq: ++LIVE.seq, t: tms || LIVE.dataT || Date.now(), kind, text, hex });
   if (LIVE.events.length > 60) LIVE.events.shift();
 }
 const rwName = (r, trk) => r.n[angDiff(trk, GEO.rb*180/Math.PI) < 90 ? 0 : 1];
@@ -1984,7 +1987,7 @@ function classify(t) {
   else if (t.dist < 30 && t.alt < 3500 && t.vr > 0.8) ph = 'departure';
   else ph = t.dist < 25 && t.alt < 2500 ? 'local' : 'enroute';
   if (ph === 'landing' && prev === 'takeoff') ph = 'takeoff';
-  t.phase = ph;
+  t.phase = ph; t.prevPh = prev;
   if (t.kind !== 'ac') return;
   const who = t.cs || t.reg || t.hex.toUpperCase();
   // 事件：由狀態轉換推斷（只在第二次以後的觀測才判斷，避免開頁時誤報）
@@ -2040,8 +2043,8 @@ function ingestLive(j, nowPerf) {
     if (!t) { t = { hex: a.hex, phase: null, dx: null, view: null, spot: null, alpha: 0, cs: '' }; LIVE.ac.set(a.hex, t); }
     Object.assign(t, { cs: a.cs || t.cs || '', type: a.type || t.type || null, reg: a.reg || t.reg || null, cat: a.cat ?? t.cat ?? null,
       lat: a.lat, lon: a.lon, alt: a.alt, gnd: !!a.gnd, gs: a.gs ?? 0, trk: a.trk ?? t.trk ?? 0, vr: a.vr ?? 0, age: a.age, src: a.src,
-      fixT: nowPerf - a.age*1000, lastSeen: Date.now() });
-    classify(t);
+      fixT: nowPerf - a.age*1000, fixAt: (j.now || Date.now()) - a.age*1000, lastSeen: Date.now() });
+    classify(t); predUpdate(t);
   }
   for (const [hex, t] of LIVE.ac) if (!seen.has(hex) && Date.now() - t.lastSeen > 45000) t.gone = true;
 }
@@ -2065,15 +2068,174 @@ async function pollLive() {
 }
 setInterval(() => { if (ui.mode === 'live' && !document.hidden && (!LIVE_SNAP || Date.now() - LIVE.okAt > 60000)) pollLive(); }, 5000);
 function startReplay() { LIVE.replay = LIVE.nextReplay; LIVE.nextReplay = null; LIVE.replay.i = 0; LIVE.replay.t0 = performance.now(); LIVE.quiet = false; }
-function tickReplay() {                                                         // 依錄影時間逐格送入；播完換新錄影，否則循環
+function tickReplay() {                                                         // 依錄影時間逐格送入；播完換新錄影
   const R = LIVE.replay; if (!R || ui.mode !== 'live') return;
   const base = R.frames[0].now, el = performance.now() - R.t0;
   while (R.i < R.frames.length && el >= R.frames[R.i].now - base) ingestLive(R.frames[R.i++], performance.now());
   if (R.i >= R.frames.length && el >= R.frames[R.frames.length - 1].now - base + 8000) {
-    if (LIVE.nextReplay) startReplay(); else { R.i = 0; R.t0 = performance.now(); R.pass++; LIVE.quiet = true; }
+    if (LIVE.nextReplay) startReplay();                                         // 沒有新錄影就繼續走時鐘，由預測接手
   }
 }
 setInterval(tickReplay, 250);
+
+/* ---------- 預測：以估計起飛時間生成離場路線（後推 → 滑行 → 等待點 → 起飛） ----------
+   估計起飛時間：有時刻表（AeroDataBox）用「預計離開機位 + 8 分鐘滑行」；否則估算。
+   只在該機數據變舊（>25 秒，例如延遲重播的錄影空檔）時才播放預測動畫；新的真實數據一到就以真實為準。 */
+const SCHED_API = LIVE_SNAP ? LIVE_API.replace(/traffic\.json.*$/, 'schedule.json') : (new URLSearchParams(location.search).get('sched') || '/api/schedule');
+const SCHED = { byCs: new Map(), ok: false, n: 0, err: null };
+const IATA_ICAO = { SQ:'SIA', TR:'TGW', '3K':'JSA', JQ:'JST', CX:'CPA', MH:'MAS', OD:'MXD', AK:'AXM', D7:'XAX', FD:'AIQ', QZ:'AWQ', Z2:'APG', GA:'GIA',
+  ID:'BTK', JT:'LNI', QG:'CTV', QF:'QFA', NZ:'ANZ', EK:'UAE', EY:'ETD', QR:'QTR', TG:'THA', VJ:'VJC', VN:'HVN', '5J':'CEB', PR:'PAL', KE:'KAL',
+  OZ:'AAR', JL:'JAL', NH:'ANA', CA:'CCA', MU:'CES', CZ:'CSN', MF:'CXA', CI:'CAL', BR:'EVA', JX:'SJX', BA:'BAW', LH:'DLH', AF:'AFR', KL:'KLM',
+  TK:'THY', LX:'SWR', AY:'FIN', AI:'AIC', '6E':'IGO', IX:'AXB', UL:'ALK', BI:'RBA', UA:'UAL', DL:'DAL', FX:'FDX', '5X':'UPS', '8B':'TNU' };
+const normCs = c => (c || '').toUpperCase().replace(/\s/g, '').replace(/^([A-Z]{3})0+(\d)/, '$1$2');
+async function pollSched() {
+  try {
+    const r = await fetch(SCHED_API + (LIVE_SNAP ? '?t=' + Math.floor(Date.now()/60000) : ''), { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json(), m = new Map();
+    for (const f of j.flights || []) {
+      const keys = new Set(); if (f.cs) keys.add(normCs(f.cs));
+      const mm = /^([A-Z0-9]{2})\s*0*(\d+[A-Z]?)$/.exec((f.num || '').toUpperCase()); if (mm && IATA_ICAO[mm[1]]) keys.add(IATA_ICAO[mm[1]] + mm[2]);
+      for (const k of keys) { const o = m.get(k); if (!o || Math.abs((f.est || f.sched) - Date.now()) < Math.abs((o.est || o.sched) - Date.now())) m.set(k, f); }
+    }
+    SCHED.byCs = m; SCHED.ok = !!j.ok; SCHED.n = (j.flights || []).length; SCHED.err = j.err || null;
+  } catch (e) { SCHED.ok = false; SCHED.err = String(e.message || e); }
+}
+setInterval(() => { if (ui.mode === 'live') pollSched(); }, 600000);
+
+const TAXI_OUT_MS = 8*60000, PRED_STALE_MS = 25000;
+const hashStr = str => { let h = 7; for (const c of str) h = (h*31 + c.charCodeAt(0)) >>> 0; return h; };
+function liveNow() {                                                             // 數據時鐘：即時＝現在；重播＝錄影時間（播完繼續走）
+  const R = LIVE.replay;
+  return LIVE_SNAP && R ? R.frames[0].now + (performance.now() - R.t0) : Date.now();
+}
+function liveFlow() {
+  const f02 = LIVE.flow.filter(x => x === '02').length, f20 = LIVE.flow.filter(x => x === '20').length;
+  if (f02 + f20) return f02 >= f20 ? '02' : '20';
+  const rbd = GEO.rb*180/Math.PI, app = [...LIVE.ac.values()].filter(t => t.phase === 'approach' && t.dist < 20);
+  const n = app.filter(t => angDiff(t.trk, rbd) < 60).length, so = app.filter(t => angDiff(t.trk, rbd + 180) < 60).length;
+  return so > n ? '20' : '02';
+}
+function estimateETOT(t, vt) {
+  const f = t.fails || 0, sc = t.sched, j = (hashStr(t.hex) % 1000)/1000;
+  if (sc) { const off = sc.est || sc.sched; if (off > vt - 45*60000) return { etot: Math.max(off + TAXI_OUT_MS, vt + 60000) + f*10*60000, src: 'sched' }; }
+  if (t.landedAt) return t.phase === 'parked' ? { etot: t.landedAt + (75 + j*30)*60000 + f*10*60000, src: 'heur' } : null;   // 剛著陸：過站後
+  if (t.pushedAt) return { etot: t.pushedAt + 6*60000 + f*5*60000, src: 'heur' };                                          // 已見後推：準備起飛
+  if (t.phase === 'parked') return { etot: (t.parkedSince || vt) + (15 + j*40)*60000 + f*10*60000, src: 'heur' };
+  return null;                                                                                                              // 滑行中但不知是到是離：不預測
+}
+function depLegs(t, flow) {
+  if (t.tx == null) return null;
+  const north = flow !== '20', hx = north ? L.HOLDS[0].x : 112, lx = hx + (north ? 12 : -12), legs = [];
+  const P = (pts, r = 6) => { const q = []; for (const v of pts) if (!q.length || Math.hypot(v[0] - q[q.length - 1][0], v[1] - q[q.length - 1][1]) > 0.6) q.push(v); return q.length > 1 ? buildPath(q, r) : null; };
+  let x = t.tx, z = t.tz;
+  if (t.phase === 'parked' && t.spot != null) {                                   // 後推：機尾朝起飛方向的反面
+    const sp = LIVE_SPOTS[t.spot], ex = sp.x + (north ? 10 : -10), path = P([[sp.x, sp.z], [sp.x, L.TWY_Z], [ex, L.TWY_Z]], 8);
+    if (path) { legs.push({ mode: 'push', path, dur: path.len/2.5 + 1.5 }); x = ex; z = L.TWY_Z; }
+  }
+  const pts = [[x, z]];
+  if (Math.abs(z - L.PAR_Z) < 3) { const cx = north ? L.WEST_X : L.EXIT2_X; pts.push([cx, L.PAR_Z], [cx, L.TWY_Z]); x = cx; z = L.TWY_Z; }
+  else if (Math.abs(z - L.TWY_Z) > 1.5 && Math.abs(z - L.OUT_Z) > 1.5) { pts.push([x, L.TWY_Z]); z = L.TWY_Z; }
+  if (Math.abs(z - L.TWY_Z) <= 1.5) {                                             // 內滑行道 → 斜向接外滑行道（太近等待點就直接沿內滑行道）
+    const dx = north ? -14 : 14;
+    if (north ? x + dx > hx + 10 : x + dx < hx - 10) pts.push([x + dx, L.OUT_Z], [hx, L.OUT_Z]); else pts.push([hx, L.TWY_Z]);
+  } else pts.push([hx, L.OUT_Z]);
+  pts.push([hx, L.HOLD_Z]);
+  const taxi = P(pts, 6);
+  if (taxi) legs.push({ mode: 'taxi', path: taxi, dur: taxi.len/7 });
+  legs.push({ mode: 'hold', dur: 6 });
+  const line = P([[hx, L.HOLD_Z], [hx, L.RWY_Z], [lx, L.RWY_Z]], 8);
+  legs.push({ mode: 'line', path: line, dur: line.len/5 });
+  legs.push({ mode: 'roll', x0: lx, sg: north ? 1 : -1, dur: 0 });
+  return legs;
+}
+function makePlan(t, etot, src, vt) {
+  const flow = liveFlow(), legs = depLegs(t, flow);
+  if (!legs) return null;
+  const D = legs.reduce((a, l) => a + l.dur, 0);
+  let start = Math.max(vt, etot - D*1000);
+  for (let k = 0; k < 30; k++) {                                                  // 同一跑道起飛間隔至少 90 秒
+    const roll = start + D*1000;
+    if (![...LIVE.ac.values()].some(q => q !== t && q.pred && Math.abs(q.pred.etot - roll) < 90000)) break;
+    start += 90000;
+  }
+  return { legs, D, start, etot: start + D*1000, src, flow, rw: flow === '20' ? '20C' : '02C' };
+}
+function predPose(P, tau) {
+  let last = null;
+  for (const l of P.legs) {
+    if (l.mode === 'roll') {                                                      // 起飛滑跑：與模擬器相同的加速／爬升
+      const tv = 36/7, xr = tau < tv ? 3.5*tau*tau : 3.5*tv*tv + (tau - tv)*36, tl = 27/7, ta = Math.max(0, tau - tl);
+      const y = ta < 4/3 ? 3*ta*ta : 16/3 + (ta - 4/3)*8, x = l.x0 + l.sg*xr;
+      return { x, z: L.RWY_Z, y, h: l.sg > 0 ? Math.PI/2 : -Math.PI/2, mode: tau < tl ? 'roll' : 'climb', pitch: tau < tl ? 0 : 0.2, done: y > 75 || Math.abs(x) > 330 };
+    }
+    if (tau <= l.dur) {
+      if (l.mode === 'hold') return { ...(last || { x: 0, z: 0, y: 0, h: 0 }), mode: 'hold', pitch: 0 };
+      const mv = l.mode === 'push' ? l.dur - 1.5 : l.dur, a = pathAt(l.path, Math.min(l.path.len, tau/mv*l.path.len)), rev = l.mode === 'push';
+      return { x: a.x, z: a.z, y: 0, h: rev ? Math.atan2(-a.tx, -a.tz) : Math.atan2(a.tx, a.tz), mode: l.mode, pitch: 0 };
+    }
+    tau -= l.dur;
+    if (l.path) { const a = pathAt(l.path, l.path.len), rev = l.mode === 'push'; last = { x: a.x, z: a.z, y: 0, h: rev ? Math.atan2(-a.tx, -a.tz) : Math.atan2(a.tx, a.tz) }; }
+  }
+  return { ...(last || { x: 0, z: 0, y: 0, h: 0 }), mode: 'hold', done: true };
+}
+function cancelPred(t, why) {
+  t.pred = null; t.fails = (t.fails || 0) + 1;
+  liveEvent('pred', `（預測修正）${t.cs || t.hex.toUpperCase()} ${why}，改為稍後`, t.hex, liveNow());
+}
+/** 每次收到真實數據後：記錄歷史、以真實數據修正預測、需要時建立新預測 */
+function predUpdate(t) {
+  if (t.kind !== 'ac') return;
+  const vt = liveNow(), prev = t.prevPh, ph = t.phase;
+  if (!t.gnd) t.landedAt = null;
+  else if (prev && !['parked', 'taxi', 'runway', 'takeoff'].includes(prev) && !t.landedAt) t.landedAt = vt;
+  if (ph === 'parked' && prev !== 'parked') t.parkedSince = vt;
+  if (prev === 'parked' && ph === 'taxi') t.pushedAt = vt;
+  t.sched = SCHED.byCs.get(normCs(t.cs)) || null;
+  const P = t.pred;
+  if (P) {
+    if (!t.gnd) t.pred = null;                                                   // 真的起飛了：交回真實數據
+    else if (P.doneAt && t.fixAt > P.doneAt + 60000) cancelPred(t, '預測起飛後仍在地面');
+    else if (vt >= P.start && t.fixAt > P.start + 30000 && ph === 'parked') cancelPred(t, '仍在停機位');
+    else if (vt >= P.start && ph === 'taxi' && t.fixAt > P.start) t.pred = null; // 已在滑行：由真實位置重新規劃
+  }
+  if (!t.pred && t.gnd && (ph === 'parked' || ph === 'taxi')) {
+    const e = estimateETOT(t, vt);
+    if (e) t.pred = makePlan(t, e.etot, e.src, vt);
+  }
+}
+function predMilestones(t, pp, vt) {
+  const P = t.pred, who = t.cs || t.reg || t.hex.toUpperCase();
+  if (!P.evStart) { P.evStart = true; liveEvent('pred', `（預測）${who} ${P.legs[0].mode === 'push' ? '後推' : '滑行往跑道'}，預計 ${sgtTime(P.etot)} 由 ${P.rw} 起飛`, t.hex, vt); }
+  if ((pp.mode === 'roll' || pp.mode === 'climb') && !P.evRoll) { P.evRoll = true; liveEvent('pred', `（預測）${who} 由跑道 ${P.rw} 起飛`, t.hex, vt); }
+  if (pp.done && !P.doneAt) P.doneAt = vt;
+}
+const PRED_TXT = { push: ['後推（預測）', 'PUSHBACK'], taxi: ['滑行（預測）', 'TAXI'], hold: ['等待起飛（預測）', 'HOLD'], line: ['進入跑道（預測）', 'LINEUP'], roll: ['起飛（預測）', 'TAKEOFF'], climb: ['起飛（預測）', 'TAKEOFF'] };
+const PRED_PH = { push: 'taxi', taxi: 'taxi', hold: 'taxi', line: 'runway', roll: 'takeoff', climb: 'takeoff' };
+function predLabel(t) {
+  const P = t.pred; if (!P) return null;
+  if (P.doneAt) return { txt: '已起飛（預測）', cls: 'DEPARTING' };
+  if (t.pp && !t.pp.done) { const [txt, cls] = PRED_TXT[t.pp.mode]; return { txt, cls }; }
+  if (liveNow() < P.start) return { txt: `預計 ${sgtTime(P.start)} ${P.legs[0].mode === 'push' ? '後推' : '滑出'}`, cls: 'PARKED' };
+  return null;
+}
+function predText(t) {
+  const P = t.pred; if (!P) return '';
+  const sc = t.sched;
+  return `預計起飛 ${sgtTime(P.etot)} · ${P.rw}（${P.src === 'sched' ? '時刻表' : '估算'}）` + (sc && (sc.term || sc.gate) ? ` · ${sc.term ? 'T' + sc.term : ''}${sc.gate ? ' 閘口 ' + sc.gate : ''}` : '');
+}
+function livePredRoute(t) {                                                       // 選取時的地面路線光帶（剩餘部分）
+  const P = t.pred, pts = []; if (!P) return { pts, kind: null };
+  let tau = t.pp && !t.pp.done ? Math.max(0, (liveNow() - P.start)/1000) : 0;
+  for (const l of P.legs) {
+    if (l.mode === 'roll') { for (let k = 0; k <= 60; k += 1.4) pts.push(l.x0 + l.sg*k, L.RWY_Z); break; }
+    if (!l.path) { tau = Math.max(0, tau - l.dur); continue; }
+    const mv = l.mode === 'push' ? l.dur - 1.5 : l.dur, s0 = tau >= l.dur ? l.path.len : Math.min(l.path.len, tau/mv*l.path.len);
+    for (let u = s0; u < l.path.len; u += 1.4) { const a = pathAt(l.path, u); pts.push(a.x, a.z); }
+    tau = Math.max(0, tau - l.dur);
+  }
+  return { pts, kind: 'dep' };
+}
 
 /* ---------- LIVE 場景同步：預測（航跡推算）+ 平滑 ---------- */
 const liveTagEls = new Map();
@@ -2092,23 +2254,27 @@ function syncLive(nowMs) {
   const dt = Math.min(0.1, (nowMs - livePrev)/1000), on = ui.mode === 'live'; livePrev = nowMs;
   const w = canvas.clientWidth, h = canvas.clientHeight, ox = canvas.offsetLeft, oy = canvas.offsetTop, used = new Set();
   let selView = null;
+  const vtNow = liveNow();
   for (const [hex, t] of LIVE.ac) {
     if (t.kind !== 'ac') { if (t.gone) LIVE.ac.delete(hex); continue; }
-    const vis = on && !t.gone && t.tx != null;
+    const usePred = !!(t.pred && vtNow >= t.pred.start && vtNow - t.fixAt > PRED_STALE_MS);
+    const vis = on && !t.gone && t.tx != null && !(t.pred && t.pred.doneAt && usePred) && !(!t.gnd && !usePred && (nowMs - t.fixT)/1000 > 90);
     t.alpha = Math.max(0, Math.min(1, t.alpha + (vis ? dt*1.5 : -dt*1.5)));
     if (t.alpha <= 0) { dropView(t); if (t.gone) LIVE.ac.delete(hex); continue; }
     const v = liveView(t), ext = Math.max(0, Math.min((nowMs - t.fixT)/1000, t.gnd ? (t.phase === 'parked' ? 0 : 12) : 75));
-    const px = t.tx + t.vx*ext, pz = t.tz + t.vz*ext, py = Math.max(0, t.ty + t.vy*ext);
-    if (t.dx == null || Math.hypot(px - t.dx, pz - t.dz) > 70) { t.dx = px; t.dz = pz; t.dy = py; t.dh = t.th; }
+    let px = t.tx + t.vx*ext, pz = t.tz + t.vz*ext, py = Math.max(0, t.ty + t.vy*ext), pp = null;
+    if (usePred) { pp = predPose(t.pred, (vtNow - t.pred.start)/1000); predMilestones(t, pp, vtNow); if (!pp.done) { px = pp.x; pz = pp.z; py = pp.y; t.th = pp.h; } }
+    t.pp = pp;
+    if (t.dx == null || Math.hypot(px - t.dx, pz - t.dz) > 150) { t.dx = px; t.dz = pz; t.dy = py; t.dh = t.th; }
     else { const k = Math.min(1, dt*2.2); t.dx += (px - t.dx)*k; t.dz += (pz - t.dz)*k; t.dy += (py - t.dy)*k; }
     let dh = t.th - t.dh; while (dh > Math.PI) dh -= 2*Math.PI; while (dh < -Math.PI) dh += 2*Math.PI; t.dh += dh*Math.min(1, dt*3);
     const inView = Math.abs(t.dx - 5) < 340 && Math.abs(t.dz) < 270 && t.dy < 135;
     v.g.visible = inView; if (!inView) continue;
     v.g.position.set(t.dx, t.dy, t.dz); v.g.rotation.y = t.dh;
-    v.model.rotation.x = -(t.gnd ? 0 : Math.max(-0.1, Math.min(0.2, (t.vr || 0)*0.025)));
+    v.model.rotation.x = -(pp ? pp.pitch || 0 : t.gnd ? 0 : Math.max(-0.1, Math.min(0.2, (t.vr || 0)*0.025)));
     v.g.scale.setScalar(Math.max(0.001, t.sc*t.alpha));
-    const ph = t.phase, roll = ['landing', 'takeoff', 'approach', 'departure', 'runway'].includes(ph);
-    v.gear.visible = t.dy < 4; v.landing.visible = roll;
+    const ph = pp && !pp.done ? PRED_PH[pp.mode] : t.phase, roll = ['landing', 'takeoff', 'approach', 'departure', 'runway'].includes(ph);
+    v.gear.visible = t.dy < 4; v.g.userData.vy = py; v.landing.visible = roll;
     v.beacon.visible = ph !== 'parked' && ((nowMs/1000*1.1 + hex.charCodeAt(0)*0.07) % 1) < 0.22;
     v.strobe.visible = !t.gnd && ((nowMs/1000*0.9 + hex.charCodeAt(1)*0.05) % 1) < 0.08;
     v.headPool.visible = !ui.lite && ui.mix > 0.05 && t.dy < 0.5 && (ph === 'taxi' || ph === 'runway' || ph === 'landing' || ph === 'takeoff');
@@ -2118,7 +2284,7 @@ function syncLive(nowMs) {
       if (Math.abs(_tv.x) < 1 && Math.abs(_tv.y) < 1) {
         let el = liveTagEls.get(hex);
         if (!el) { el = document.createElement('div'); stage.appendChild(el); liveTagEls.set(hex, el); }
-        const arr = ph === 'landing' || ph === 'approach', txt = `${arr ? '▼' : ph === 'runway' ? '◆' : '▲'} ${PHASE[ph][0]}${t.rw ? ' ' + t.rw : ''} · ${t.cs || hex.toUpperCase()}`;
+        const arr = ph === 'landing' || ph === 'approach', txt = `${arr ? '▼' : ph === 'runway' ? '◆' : '▲'} ${PHASE[ph][0]}${pp && !pp.done ? ' ' + t.pred.rw + '（預測）' : t.rw ? ' ' + t.rw : ''} · ${t.cs || hex.toUpperCase()}`;
         if (el.textContent !== txt) el.textContent = txt;
         el.className = 'ftag ' + (arr ? 'arr' : 'dep'); el.style.display = '';
         el.style.left = (ox + (_tv.x + 1)/2*w).toFixed(1) + 'px'; el.style.top = (oy + (1 - _tv.y)/2*h).toFixed(1) + 'px';
@@ -2178,14 +2344,14 @@ function renderLive() {
   setText($('clock'), sgtTime(Date.now()));
   const age = LIVE.okAt ? Math.round((Date.now() - LIVE.okAt)/1000) : null;
   const R = LIVE.replay, mins = LIVE.dataT ? Math.max(0, Math.round((Date.now() - LIVE.dataT)/60000)) : 0;
-  const tp = $('tplus'); setText(tp, LIVE.err && !R ? '數據連線中斷' : LIVE_SNAP ? (R ? `重播 · 錄於 ${sgtTime(LIVE.dataT)}（約 ${mins} 分鐘前）${R.pass ? ' · 循環' : ''}` : '載入錄影中…')
+  const tp = $('tplus'); setText(tp, LIVE.err && !R ? '數據連線中斷' : LIVE_SNAP ? (R ? `重播 · 錄於 ${sgtTime(LIVE.dataT)}（約 ${mins} 分鐘前）${R.i >= R.frames.length ? ' · 播完，預測中' : ''}` : '載入錄影中…')
     : age == null ? '連線中…' : `即時 · ${age} 秒前更新`); tp.className = LIVE.err ? 'paused' : '';
   const rows = liveRows();
   const html = rows.map(t => {
-    const al = t.airline ? t.airline.name : (t.reg || '—'), p = PHASE[t.phase];
+    const al = t.airline ? t.airline.name : (t.reg || '—'), p = PHASE[t.phase], pl = predLabel(t);
     const altTxt = t.gnd ? `地面 · ${Math.round(t.gs/0.514444)} kt` : `${Math.round((t.alt || 0)/0.3048/100)*100} ft · ${Math.round(t.gs/0.514444)} kt`;
     return `<tr class="row${ui.selected === 'L:' + t.hex ? ' sel' : ''}" data-hex="${t.hex}"><td><div class="fl num">${t.cs || t.hex.toUpperCase()}</div><div class="sub">${al}</div></td>` +
-      `<td><div class="d">${t.type || '—'}</div><div class="sub num">${altTxt}</div></td><td class="s">${liveWhere(t)}</td><td><span class="badge b-${p[1]}">${p[0]}</span></td></tr>`;
+      `<td><div class="d">${t.type || '—'}</div><div class="sub num">${altTxt}</div></td><td class="s">${liveWhere(t)}</td><td><span class="badge b-${pl ? pl.cls : p[1]}">${pl ? pl.txt : p[0]}</span></td></tr>`;
   }).join('') || `<tr><td colspan="4" class="sub" style="padding:14px">${LIVE.err ? '暫時無法取得即時數據：' + LIVE.err : '等待數據…'}</td></tr>`;
   const tb = $('liveRows'); if (tb.dataset.h !== html) { tb.innerHTML = html; tb.dataset.h = html; }
 
@@ -2205,12 +2371,12 @@ function renderLive() {
   setText($('lDepA'), String(cnt('departure') + cnt('takeoff'))); setText($('lAir'), String(acs.filter(t => !t.gnd && t.dist < 40).length));
   setText($('lVeh'), String(all.filter(t => t.kind === 'veh').length)); setText($('lFlow'), flow);
   const s = LIVE.sources;
-  setText($('lSrc'), s ? `${s.opensky.ok ? 'OpenSky' + (s.opensky.auth ? '' : '（匿名）') : 'OpenSky ✕'} · ${s.adsbfi.ok ? 'adsb.fi' : 'adsb.fi ✕'}` : '—');
+  setText($('lSrc'), s ? `${s.opensky.ok ? 'OpenSky' + (s.opensky.auth ? '' : '（匿名）') : 'OpenSky ✕'} · ${s.adsbfi.ok ? 'adsb.fi' : 'adsb.fi ✕'} · ${SCHED.ok ? '時刻表 ' + SCHED.n + ' 班' : '起飛時間估算'}` : '—');
   const th = L.TERMS.map(tm => {
     const gates = LIVE_SPOTS.map((sp, i) => ({ sp, i })).filter(o => o.sp.term === tm.id);
-    const occ = o => acs.find(t => t.spot === o.i && t.phase === 'parked');
+    const occ = o => acs.find(t => t.spot === o.i && t.phase === 'parked' && !(t.pred && t.pred.doneAt && t.pp));
     return `<div class="term"><span class="tn">${tm.id}</span><span class="tg">${tm.name}<small>估計停泊 ${gates.filter(occ).length} 架</small></span></div>` +
-      gates.map(o => { const t = occ(o); return `<div class="gate ${t ? 'on' : ''}"${t ? ` data-hex="${t.hex}"` : ''}><b>${o.sp.name}</b><span>${t ? (t.cs || t.hex.toUpperCase()) : '—'}</span><em>${t ? '停泊' : '空置'}</em></div>`; }).join('');
+      gates.map(o => { const t = occ(o); return `<div class="gate ${t ? 'on' : ''}"${t ? ` data-hex="${t.hex}"` : ''}><b>${o.sp.name}</b><span>${t ? (t.cs || t.hex.toUpperCase()) : '—'}</span><em>${t ? (predLabel(t)?.txt || '停泊') : '空置'}</em></div>`; }).join('');
   }).join('');
   const tbx = $('lTerms'); if (tbx.dataset.h !== th) { tbx.innerHTML = th; tbx.dataset.h = th; }
 
@@ -2224,11 +2390,11 @@ function renderLive() {
   if (sel) {
     card.style.display = 'block';
     setText($('cFlight'), sel.cs || sel.reg || sel.hex.toUpperCase());
-    setText($('cAirline'), `${sel.airline ? sel.airline.name : '未知航空公司'} · 即時數據`);
-    setText($('cState'), PHASE[sel.phase][0] + (sel.rw ? ' · 跑道 ' + sel.rw : ''));
+    setText($('cAirline'), `${sel.airline ? sel.airline.name : '未知航空公司'}${sel.sched ? ' · 往 ' + (sel.sched.destName || sel.sched.dest || '') + (sel.sched.num ? '（' + sel.sched.num + '）' : '') : ''} · 即時數據`);
+    const spl = predLabel(sel); setText($('cState'), spl ? spl.txt : PHASE[sel.phase][0] + (sel.rw ? ' · 跑道 ' + sel.rw : ''));
     setText($('cDest'), `${sel.type || '未知機型'}${sel.reg ? ' · ' + sel.reg : ''}`);
     setText($('cStand'), sel.gnd ? `地面 · ${Math.round(sel.gs/0.514444)} kt` : `${Math.round((sel.alt || 0)/0.3048)} ft · ${Math.round(sel.gs/0.514444)} kt · ${Math.round((sel.vr || 0)/0.00508)} ft/min`);
-    setText($('cNext'), `${liveWhere(sel)} · 數據 ${Math.round(sel.age)} 秒前（${sel.src === 'os' ? 'OpenSky' : 'adsb.fi'}）`);
+    setText($('cNext'), `${liveWhere(sel)} · 數據 ${Math.round(sel.age)} 秒前（${sel.src === 'os' ? 'OpenSky' : 'adsb.fi'}）${sel.pred ? ' · ' + predText(sel) : ''}`);
   } else if (ui.selected === 'special') { /* 彩蛋卡片沿用模擬模式 */ } else card.style.display = 'none';
 }
 $('liveRows').addEventListener('click', e => { const tr = e.target.closest('tr[data-hex]'); if (tr) select('L:' + tr.dataset.hex); });
@@ -2254,7 +2420,7 @@ function applyMode() {
   select(null);
   if (live) {
     const hr = Number(new Date().toLocaleString('en-GB', { timeZone: 'Asia/Singapore', hour: '2-digit', hour12: false }));
-    ui.night = hr < 7 || hr >= 19; pollLive();
+    ui.night = hr < 7 || hr >= 19; pollLive(); pollSched();
   }
   renderUI(true);
 }
@@ -2296,6 +2462,7 @@ window.__changiDemo = {
   screenOf(id) { const g = id === 'special' ? specialView.g : planeViews[id].g; const v = g.position.clone(); v.y += 1.5; v.project(camera);
     const r = canvas.getBoundingClientRect(); return { x: r.left + (v.x+1)/2*r.width, y: r.top + (1-v.y)/2*r.height }; },
   camera, controls, renderer, composer: () => composer,
+  live: LIVE, liveNow, sched: SCHED,
 };
 </script>
 </body>
