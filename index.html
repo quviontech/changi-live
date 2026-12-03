@@ -1,0 +1,2281 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>樟宜機場即時營運 · LIVE（非官方）</title>
+<!--
+  樟宜微縮 3D 機場營運模擬（DEMO，全部航班與數據為虛構）
+  啟動方式（需要本機 HTTP，ES module 不能用 file:// 開）：
+    cd changi-mini-airport
+    python -m http.server 8123 --bind 127.0.0.1
+    然後開 http://127.0.0.1:8123/
+  結構：
+    1. createSim / stepSim  —— 純資料模擬（固定時間步，不依賴 Three.js）
+    2. deriveView           —— 所有面板數字都由 sim state 推導
+    3. buildWorld / syncView —— Three.js 場景，只讀取 sim state
+-->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<style>
+  :root{
+    --bg:#070d1a; --panel:#0e1930; --panel2:#132242; --line:#22345c;
+    --text:#e8eefc; --muted:#8fa3c8; --amber:#ffc857; --cyan:#5ad1e6;
+    --green:#5fd38d; --red:#ff6b6b; --violet:#b69cff;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--text);
+    font:14px/1.45 "Segoe UI","PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;overflow:hidden}
+  .num{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+
+  #app{display:grid;height:100vh;height:100dvh;
+    grid-template-columns:292px minmax(0,1fr) 264px;
+    grid-template-rows:auto minmax(0,1fr) 148px;
+    grid-template-areas:"top top top" "flights stage stats" "flights events stats";
+    gap:8px;padding:8px}
+
+  /* ---------- top bar ---------- */
+  #topbar{grid-area:top;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+    background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .logo{background:var(--amber);color:#1a1405;font-weight:800;letter-spacing:.06em;
+    border-radius:6px;padding:4px 8px;font-size:15px}
+  .brand h1{font-size:15px;margin:0;font-weight:700;white-space:nowrap}
+  .brand p{margin:0;color:var(--muted);font-size:11.5px;white-space:nowrap}
+  .demo{border:1px dashed var(--amber);color:var(--amber);border-radius:999px;
+    padding:2px 10px;font-size:11.5px;font-weight:700;letter-spacing:.05em;white-space:nowrap}
+  .clock{margin-left:auto;display:flex;align-items:baseline;gap:8px}
+  .clock b{font-size:22px;font-weight:700;letter-spacing:.02em}
+  .clock span{color:var(--muted);font-size:11.5px}
+  .clock .paused{color:var(--red);font-weight:700}
+  .controls{display:flex;gap:6px;flex-wrap:wrap}
+  button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);
+    border-radius:8px;padding:6px 11px;cursor:pointer;white-space:nowrap;min-height:34px}
+  button:hover{border-color:var(--cyan)}
+  button:focus-visible{outline:2px solid var(--cyan);outline-offset:1px}
+  button[aria-pressed="true"]{background:#1d3a66;border-color:var(--cyan);color:#fff}
+  .seg{display:inline-flex}
+  .seg button{border-radius:0}
+  .seg button:first-child{border-radius:8px 0 0 8px}
+  .seg button:last-child{border-radius:0 8px 8px 0;border-left:0}
+
+  /* ---------- panels ---------- */
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    display:flex;flex-direction:column;min-height:0;overflow:hidden}
+  .panel > h2{margin:0;padding:9px 12px;font-size:12px;letter-spacing:.08em;color:var(--muted);
+    font-weight:700;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:8px}
+  .panel > h2 em{font-style:normal;color:var(--amber);font-size:10.5px}
+  .scroll{overflow:auto;min-height:0;flex:1}
+  #flights{grid-area:flights} #stats{grid-area:stats} #events{grid-area:events}
+
+  table{width:100%;border-collapse:collapse}
+  th{font-size:10.5px;color:var(--muted);font-weight:600;text-align:left;padding:6px 8px;
+    position:sticky;top:0;background:var(--panel)}
+  td.s{white-space:nowrap}
+  td{padding:9px 8px;border-top:1px solid #182849;vertical-align:top}
+  tr.row{cursor:pointer}
+  tr.row:hover td{background:#122040}
+  tr.row.sel td{background:#1a2f58}
+  tr.row.sel td:first-child{box-shadow:inset 3px 0 0 var(--amber)}
+  .fl{font-weight:700;font-size:15px}
+  .sub{color:var(--muted);font-size:11px}
+  .badge{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11.5px;font-weight:700;
+    background:#22345c;color:var(--text);white-space:nowrap}
+  .b-PARKED{background:#22345c;color:#c9d6f2}
+  .b-PUSHBACK{background:#3b2f63;color:var(--violet)}
+  .b-TAXI{background:#17405a;color:var(--cyan)}
+  .b-HOLD{background:#5a4514;color:var(--amber)}
+  .b-LINEUP{background:#5a2c14;color:#ffa769}
+  .b-TAKEOFF{background:#5a1c1c;color:#ff9a9a}
+  .b-DEPARTING{background:#17482f;color:var(--green)}
+  .b-INBOUND{background:#1c2540;color:#8a9bc4}
+  .b-APPROACH{background:#1f3566;color:#9cc0ff}
+  .b-LANDING{background:#47205a;color:#f0a8ff}
+  .b-TAXI_IN{background:#14463f;color:#5fe0c8}
+  .legend{padding:8px 12px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}
+  #radar{left:10px;bottom:10px;width:190px;height:190px;border-radius:50%;background:radial-gradient(circle,rgba(10,22,44,.84),rgba(6,12,26,.92));border:1px solid rgba(120,160,220,.35);box-shadow:0 4px 18px rgba(0,0,0,.45)}
+  @media (max-width: 900px){ #radar{width:120px;height:120px} }
+  #btnMode[aria-pressed="true"]{color:#ff8080;border-color:rgba(255,107,107,.7)}
+
+  .kpi{padding:12px;border-bottom:1px solid var(--line)}
+  .kpi .big{font-size:40px;font-weight:800;line-height:1;color:var(--amber)}
+  .kpi .lab{color:var(--muted);font-size:11.5px;margin-top:4px}
+  .rwy{padding:10px 12px;border-bottom:1px solid var(--line)}
+  .rwy .st{font-weight:700;font-size:14px}
+  .rwy .rwrow{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .rwy .rwrow + .rwrow{margin-top:5px}
+  .rwy .st.free{color:var(--green)} .rwy .st.busy{color:var(--red)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line)}
+  .cell{background:var(--panel);padding:9px 12px}
+  .cell b{display:block;font-size:19px}
+  .cell span{color:var(--muted);font-size:11px}
+  .terms{border-bottom:1px solid var(--line)}
+  .term{display:grid;grid-template-columns:30px 1fr;gap:2px 6px;align-items:center;padding:7px 12px 3px;border-top:1px solid #182849}
+  .term:first-child{border-top:0}
+  .term .tn{font-weight:800;font-size:15px;color:var(--amber)}
+  .term .tg{font-size:12.5px}
+  .term .tg small{color:var(--muted);display:block;font-size:10.5px}
+  .gate{display:grid;grid-template-columns:34px 1fr auto;gap:6px;align-items:center;padding:2px 12px 2px 18px;font-size:12px}
+  .gate:last-child{padding-bottom:6px}
+  .gate b{color:#c9d6f2;font-weight:700}
+  .gate span{color:var(--muted)}
+  .gate em{font-style:normal;font-size:11px;font-weight:700;color:#5d6d92}
+  .gate.on em{color:var(--cyan)} .gate.push em{color:var(--violet)} .gate.in em{color:#5fe0c8}
+  .gate.on span,.gate.push span,.gate.in span{color:var(--text)}
+  .gate[data-plane]{cursor:pointer}
+  .gate[data-plane]:hover{background:#122040}
+  .kp2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .kpi .big.arr{color:var(--cyan)}
+  .bar{display:flex;height:8px;border-radius:4px;overflow:hidden;margin:10px 12px 4px;background:#182849}
+  .bar i{display:block;height:100%}
+  .foot{padding:8px 12px;color:var(--muted);font-size:11px}
+
+  #evlist{list-style:none;margin:0;padding:4px 0}
+  #evlist li{display:flex;gap:10px;padding:3px 12px;font-size:12.5px;cursor:default}
+  #evlist li[data-plane]{cursor:pointer}
+  #evlist li[data-plane]:hover{background:#122040}
+  #evlist time{color:var(--muted);flex:none;width:44px}
+  #evlist li:first-child{color:#fff}
+  #evlist .k-dep{color:var(--green)} #evlist .k-rwy{color:var(--amber)} #evlist .k-egg{color:var(--violet)} #evlist .k-arr{color:var(--cyan)}
+
+  /* ---------- stage ---------- */
+  #stage{grid-area:stage;position:relative;border-radius:10px;overflow:hidden;
+    border:1px solid var(--line);background:#081226;min-height:0;min-width:0}
+  #scene{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+  #scene:active{cursor:grabbing}
+  .overlay{position:absolute;pointer-events:none;z-index:2}
+  .ftag{position:absolute;transform:translate(-50%,-135%);padding:2px 8px;border-radius:9px;background:rgba(8,16,34,.86);border:1px solid #e58bff;color:#f6dcff;font:700 11px/1.5 "Segoe UI","Microsoft JhengHei",system-ui,sans-serif;pointer-events:none;white-space:nowrap;z-index:2;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+  .ftag.dep{border-color:#ff8a6b;color:#ffe0d6}
+  #stage::after{content:'';position:absolute;inset:0;pointer-events:none;z-index:1;
+    background:radial-gradient(ellipse at 50% 48%, transparent 58%, rgba(2,5,12,.42) 100%)}
+  #card{left:10px;top:10px;background:rgba(10,18,36,.86);border:1px solid var(--amber);
+    border-radius:10px;padding:10px 12px;min-width:190px;max-width:260px;pointer-events:auto;display:none}
+  #card .fl{font-size:20px}
+  #card .x{position:absolute;right:4px;top:4px;border:0;background:none;color:var(--muted);
+    padding:2px 8px;min-height:0}
+  #card dl{margin:6px 0 0;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12.5px}
+  #card dt{color:var(--muted)} #card dd{margin:0}
+  #hint{right:10px;top:10px;color:#b8c6e6;font-size:11.5px;background:rgba(10,18,36,.6);
+    padding:4px 9px;border-radius:999px}
+  #stageDemo{left:50%;bottom:8px;transform:translateX(-50%);color:rgba(255,200,87,.75);
+    font-size:11px;letter-spacing:.2em;font-weight:700}
+  #toast{left:50%;bottom:30px;transform:translate(-50%,8px);background:rgba(40,22,66,.94);
+    border:1px solid var(--violet);color:#f1e9ff;border-radius:10px;padding:8px 14px;font-size:13px;
+    max-width:min(86%,380px);opacity:0;transition:opacity .25s, transform .25s}
+  #toast.show{opacity:1;transform:translate(-50%,0)}
+  #fatal{position:fixed;inset:0;z-index:50;background:rgba(5,9,18,.94);display:none;
+    align-items:center;justify-content:center;padding:24px}
+  #fatal div{max-width:520px;background:var(--panel);border:1px solid var(--red);border-radius:12px;padding:20px 22px}
+  #fatal h3{margin:0 0 8px;color:var(--red)} #fatal p{margin:6px 0;color:#cfd9f0}
+  #fatal code{color:var(--amber);word-break:break-all}
+  #loading{inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+
+  @media (max-width: 1280px){
+    #app{grid-template-columns:232px minmax(0,1fr) 208px}
+    .kpi .big{font-size:32px}
+  }
+  /* ---------- mobile: panels move below the scene ---------- */
+  @media (max-width: 900px){
+    body{overflow:auto}
+    #app{height:auto;grid-template-columns:minmax(0,1fr);grid-template-rows:auto;
+      grid-template-areas:"top" "stage" "events" "flights" "stats"}
+    #stage{height:56vh;min-height:300px}
+    #events{height:150px}
+    .clock{margin-left:0}
+    .brand p{display:none}
+    #hint{display:none}
+    .scroll{overflow:visible}
+    #events .scroll{overflow:auto}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand">
+      <span class="logo">SIN</span>
+      <div><h1>樟宜微縮機場營運模擬</h1><p>Singapore Changi · T1–T4 · RWY 02L / 02C / 02R</p></div>
+      <span class="demo" title="所有航班與數據為虛構，將來會連接真實資料">DEMO · 虛構資料</span>
+    </div>
+    <div class="clock num"><b id="clock">--:--</b><span id="clockLab">SGT（模擬）</span><span id="tplus">T+0s</span></div>
+    <div class="controls">
+      <button id="btnMode" aria-pressed="true" title="切換即時數據／模擬">● LIVE</button>
+      <button id="btnPause" aria-pressed="false">⏸ 暫停</button>
+      <span class="seg"><button id="btn1x" aria-pressed="true">1x</button><button id="btn2x" aria-pressed="false">2x</button></span>
+      <button id="btnDay" aria-pressed="false">☀ 日間</button>
+      <button id="btnLite" aria-pressed="false" title="降低像素比、關閉陰影與裝飾光">簡化畫質</button>
+      <button id="btnReset">⟲ 重設視角</button>
+    </div>
+  </header>
+
+  <aside id="flights" class="panel">
+    <h2>航班動態 FLIGHTS <em id="emFlights">DEMO</em></h2>
+    <div class="scroll">
+      <table id="simTable">
+        <thead><tr><th>航班</th><th>航線</th><th>機位</th><th>狀態</th></tr></thead>
+        <tbody id="flightRows"></tbody>
+      </table>
+      <table id="liveTable" style="display:none">
+        <thead><tr><th>航班</th><th>機型／高度</th><th>位置</th><th>狀態</th></tr></thead>
+        <tbody id="liveRows"></tbody>
+      </table>
+    </div>
+    <div class="legend" id="legend">點選一列可選取對應飛機。資料為模擬器產生，尚未連接真實航班資料。</div>
+  </aside>
+
+  <main id="stage">
+    <canvas id="scene"></canvas>
+    <div id="loading" class="overlay">正在載入 3D 場景…</div>
+    <div id="card" class="overlay">
+      <button class="x" id="cardClose" aria-label="取消選取">✕</button>
+      <div class="fl num" id="cFlight"></div>
+      <div class="sub" id="cAirline"></div>
+      <dl>
+        <dt id="cL0">狀態</dt><dd id="cState"></dd>
+        <dt id="cL1">航線</dt><dd id="cDest"></dd>
+        <dt id="cL2">機位</dt><dd id="cStand"></dd>
+        <dt id="cL3">動向</dt><dd id="cNext"></dd>
+      </dl>
+    </div>
+    <div id="hint" class="overlay">拖曳旋轉 · 滾輪縮放 · 點選飛機</div>
+    <div id="toast" class="overlay" role="status"></div>
+    <div id="stageDemo" class="overlay">DEMO</div>
+    <canvas id="radar" class="overlay" style="display:none"></canvas>
+  </main>
+
+  <aside id="stats" class="panel">
+    <h2>營運統計 OPERATIONS <em id="emStats">DEMO</em></h2>
+    <div class="scroll">
+      <div id="simStats">
+      <div class="kpi kp2"><div><div class="big num" id="sDeparted">0</div><div class="lab">已出發（起飛完成才計）</div></div>
+        <div><div class="big num arr" id="sArrived">0</div><div class="lab">已抵達（脫離跑道才計）</div></div></div>
+      <div class="rwy"><div class="rwrow"><span class="sub">跑道 02L · 降落</span><span class="st free" id="sRunwayL">空閒</span></div><div class="rwrow"><span class="sub">跑道 02C · 起飛</span><span class="st free" id="sRunway">空閒</span></div></div>
+      <div class="terms" id="sTerms"></div>
+      <div class="grid2">
+        <div class="cell"><b class="num" id="sParked">0</b><span>停靠中</span></div>
+        <div class="cell"><b class="num" id="sGround">0</b><span>後推／滑行／滑入</span></div>
+        <div class="cell"><b class="num" id="sHold">0</b><span>等待跑道</span></div>
+        <div class="cell"><b class="num" id="sAir">0</b><span>跑道上／空中</span></div>
+        <div class="cell"><b class="num" id="sInb">0</b><span>航路中（待進場）</span></div>
+        <div class="cell"><b class="num" id="sStands">0</b><span>機位使用</span></div>
+        <div class="cell"><b class="num" id="sTaxi">—</b><span>平均滑出時間</span></div>
+        <div class="cell"><b class="num" id="sUtil">0%</b><span>跑道使用率 02L / 02C</span></div>
+      </div>
+      <div class="bar" id="sBar"></div>
+      <div class="foot">狀態分佈（12 架飛機 · 14 個機位，含 4 個遠端機位 · 平行跑道分隔運行 · 雙平行滑行道）。所有數字由同一份 simulation state 推導。</div>
+      </div>
+      <div id="liveStats" style="display:none">
+        <div class="kpi kp2"><div><div class="big num" id="lDep">0</div><div class="lab">偵測到起飛（開啟後）</div></div>
+          <div><div class="big num arr" id="lArr">0</div><div class="lab">偵測到著陸（開啟後）</div></div></div>
+        <div class="rwy" id="lRwy"></div>
+        <div class="grid2">
+          <div class="cell"><b class="num" id="lGround">0</b><span>地面航機</span></div>
+          <div class="cell"><b class="num" id="lTaxi">0</b><span>滑行中</span></div>
+          <div class="cell"><b class="num" id="lApp">0</b><span>進場／降落</span></div>
+          <div class="cell"><b class="num" id="lDepA">0</b><span>起飛／離場爬升</span></div>
+          <div class="cell"><b class="num" id="lAir">0</b><span>40 km 內空中</span></div>
+          <div class="cell"><b class="num" id="lVeh">0</b><span>機場車輛（有應答機）</span></div>
+          <div class="cell"><b class="num" id="lFlow">—</b><span>運行方向</span></div>
+          <div class="cell"><b class="num" id="lSrc" style="font-size:12px">—</b><span>數據來源</span></div>
+        </div>
+        <div class="terms" id="lTerms"></div>
+        <div class="foot">位置來自社群 ADS-B 接收站（OpenSky Network、adsb.fi），非官方，可能延遲或缺漏；不少停泊中的飛機會關閉應答機而看不到。場景為微縮示意：空中航跡按真實位置對應，地面滑行貼合場景滑行道，停泊機位為估計。</div>
+      </div>
+    </div>
+  </aside>
+
+  <section id="events" class="panel">
+    <h2>最近事件 EVENT LOG <em id="emEvents">DEMO</em></h2>
+    <div class="scroll"><ul id="evlist"></ul></div>
+  </section>
+</div>
+
+<div id="fatal"><div><h3 id="fatalTitle">無法啟動</h3><p id="fatalMsg"></p><p id="fatalHelp"></p></div></div>
+<noscript><p style="padding:20px;color:#fff">此模擬需要啟用 JavaScript。</p></noscript>
+
+<script>
+  // 非 module 腳本：即使 CDN / module 載入失敗也能顯示錯誤，而不是空白頁
+  window.showFatal = function (title, msg, help) {
+    document.getElementById('fatalTitle').textContent = title;
+    document.getElementById('fatalMsg').textContent = msg || '';
+    document.getElementById('fatalHelp').innerHTML = help || '';
+    document.getElementById('fatal').style.display = 'flex';
+    var l = document.getElementById('loading'); if (l) l.style.display = 'none';
+  };
+  if (location.protocol === 'file:') {
+    window.showFatal('請用本機 HTTP 開啟', '瀏覽器不允許以 file:// 載入 ES module。',
+      '在此資料夾執行 <code>python -m http.server 8123 --bind 127.0.0.1</code>，再開 <code>http://127.0.0.1:8123/</code>');
+  }
+</script>
+
+<script type="module">
+/* =====================================================================
+   1. SIMULATION （純資料，固定時間步）
+   ===================================================================== */
+const DT = 1 / 60;                 // 模擬步長（秒）
+const CLOCK_BASE = 20 * 3600;      // 模擬由 20:00 SGT 開始
+const CLOCK_SCALE = 20;            // 1 模擬秒 = 20 秒時鐘時間
+const S = { INBOUND:'INBOUND', APPROACH:'APPROACH', LANDING:'LANDING', TAXI_IN:'TAXI_IN', PARKED:'PARKED', PUSHBACK:'PUSHBACK',
+            TAXI:'TAXI', HOLD:'HOLD', LINEUP:'LINEUP', TAKEOFF:'TAKEOFF', DEPARTING:'DEPARTING' };
+const STATE_LABEL = { INBOUND:'航路中', APPROACH:'進場', LANDING:'降落', TAXI_IN:'滑入', PARKED:'停靠', PUSHBACK:'後推', TAXI:'滑行',
+                      HOLD:'等待跑道', LINEUP:'進入跑道', TAKEOFF:'起飛', DEPARTING:'離場' };
+const STATE_COLOR = { INBOUND:'#46557a', APPROACH:'#7fa8ff', LANDING:'#e58bff', TAXI_IN:'#3fc6b0', PARKED:'#6f83ad', PUSHBACK:'#b69cff',
+                      TAXI:'#5ad1e6', HOLD:'#ffc857', LINEUP:'#ffa769', TAKEOFF:'#ff6b6b', DEPARTING:'#5fd38d' };
+
+const L = {
+  // 座標：+x = 北、+z = 東。三條平行跑道等長，飛機一律向北起降（跑道方向 020°，故稱 02L / 02C / 02R）。
+  // 由西至東：02L（降落）→ 航廈群 → 02C（起飛）→ 02R（示意，未納入營運）→ 海岸。
+  RWY_Z: 39, RWY_X0: -114, RWY_X1: 128, RWY_W: 10,
+  // 雙平行滑行道（仿樟宜）：內側供抵達及後推使用，外側專供離場排隊；兩者之間有斜向連接道
+  TWY_Z: 8, OUT_Z: 18, HOLD_Z: 29, OUT_X1: 96,
+  HOLDS: [{ id:'S1', x:-104 }, { id:'S5', x:-56 }],   // 02C 入口：S1 全跑道長度、S5 交叉口起飛
+  LINKS: [82, 24, -22, -88],                         // 內 → 外滑行道連接道（中心 x）
+  TD_X: -94, EXIT_X: 74, EXIT_Z: 18, APP_X: -190,     // 著陸點、02C 快速脫離道（裝飾）、進場起點
+  RWY2_Z: -88, RWY2_X0: -114, RWY2_X1: 128, EXIT2_X: 118, PAR_Z: -75,   // 02L 與其平行滑行道
+  RWY3_Z: 60,  RWY3_X0: -114, RWY3_X1: 128,
+  WEST_X: -110,                                       // 02L 南端連接滑行道（裝飾）
+  // 航廈相對位置仿樟宜：T1 在北、Jewel 在 T1 前方、T2 在東側最接近 02C、
+  // T3 在西南以長廊（pier）伸向機坪、T4 獨立在最南端。閘口字母仿樟宜，號碼虛構。
+  TERMS: [
+    { id:'T1', name:'第一航廈', x:74, z:-34, w:30, d:10, h:5, mast:[74,-27.5], aim:[74,-14] },
+    { id:'T2', name:'第二航廈', x:18, z:-22, w:36, d:10, h:6, mast:[24,-16],   aim:[18,-3] },
+    { id:'T3', name:'第三航廈', x:-40, z:-50, w:40, d:12, h:8, mast:[-43,-23.6], aim:[-36,-10],
+      pier:{ x:-37, z:-28, w:46, d:6, h:4.6 } },
+    { id:'T4', name:'第四航廈', x:-80.5, z:-24, w:26, d:10, h:5.5, mast:[-80.5,-17.5], aim:[-80.5,-4] },
+  ],
+  STANDS: [
+    { name:'C2',  term:'T1', x:82,  z:-16 }, { name:'C4',  term:'T1', x:66,  z:-16 },
+    { name:'E2',  term:'T2', x:30,  z:-6 },  { name:'E4',  term:'T2', x:18,  z:-6 }, { name:'E6', term:'T2', x:6, z:-6 },
+    { name:'A12', term:'T3', x:-22, z:-13 }, { name:'A14', term:'T3', x:-36, z:-13 }, { name:'A16', term:'T3', x:-50, z:-13 },
+    { name:'G2',  term:'T4', x:-74, z:-6 },  { name:'G4',  term:'T4', x:-87, z:-6 },
+    // 遠端機位（無登機橋，以客梯車上落）
+    { name:'C6',  term:'T1', x:54,  z:-6, remote:true }, { name:'E8',  term:'T2', x:42, z:-6, remote:true },
+    { name:'A18', term:'T3', x:-8,  z:-6, remote:true }, { name:'G6',  term:'T4', x:-61, z:-6, remote:true },
+  ],
+  SKY: [[54,-34],[6,-34],[-6,-40],[-14,-40]], SKY_Y: 5.4,                             // 輕軌：T1 → T2 → T3
+  VEH: [[96,-25],[60,-25],[50,-13.5],[-6,-13.5],[-12,-21],[-66,-21]],                 // 地勤服務道
+  BUS: [[10,-30.5],[10,-65],[-84,-65],[-84,-33]],                                     // T2 ⇄ T4 接駁巴士（陸側道路）
+  CAR: [[96,-44],[50,-44],[50,-31.5],[19,-31.5],[19,-65],[-84,-65],[-84,-40]],        // 陸側車道：T1、T2 落客區 → 接駁巴士道路 → T4
+};
+const frontZ = t => t.pier ? t.pier.z + t.pier.d/2 : t.z + t.d/2;
+const termOf = id => L.TERMS.find(t => t.id === id);
+const AIRLINES = [
+  { code:'MX', name:'Merlion Express（虛構）', color:0xe4572e },
+  { code:'OR', name:'Orchid Air（虛構）',      color:0x9b5de5 },
+  { code:'LC', name:'Lion City Air（虛構）',   color:0x00a6a6 },
+  { code:'PB', name:'Pulau Blue（虛構）',      color:0x2f6fe4 },
+  { code:'KJ', name:'Kampong Jet（虛構）',     color:0xf2a541 },
+  { code:'SW', name:'Strait Wings（虛構）',    color:0x3bb273 },
+  { code:'TE', name:'Tembusu Air（虛構）',     color:0xd64161 },
+  { code:'BJ', name:'Bukit Jet（虛構）',       color:0x8ac926 },
+  { code:'HB', name:'Harbour Bay Air（虛構）', color:0x5e60ce },
+  { code:'RJ', name:'Rojak Jet（虛構）',       color:0xff8fab },
+  { code:'DK', name:'Durian Air（虛構）',      color:0x9c6644 },
+  { code:'ZN', name:'Zircon Wings（虛構）',    color:0x00b4d8 },
+];
+const DESTS = [['HKG','香港'],['NRT','東京成田'],['SYD','悉尼'],['LHR','倫敦'],['BKK','曼谷'],['DXB','杜拜'],
+               ['ICN','首爾'],['TPE','台北'],['KUL','吉隆坡'],['CGK','雅加達'],['MEL','墨爾本'],['DEL','德里']];
+const N_PLANES = 12;
+const H_NORTH = Math.PI;           // 機頭朝航廈 (-z)
+const GLIDE = 0.16;                // 進場下滑斜率
+
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+
+/** 以圓角折線建立路徑：明確航點 + 平滑轉向 */
+function buildPath(pts, radius) {
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const P = pts[i];
+    if (i === 0 || i === pts.length - 1) { out.push({ x:P[0], z:P[1] }); continue; }
+    const A = pts[i-1], B = pts[i+1];
+    const la = Math.hypot(A[0]-P[0], A[1]-P[1]), lb = Math.hypot(B[0]-P[0], B[1]-P[1]);
+    const d = Math.min(radius, la/2, lb/2);
+    const p1 = [P[0]+(A[0]-P[0])/la*d, P[1]+(A[1]-P[1])/la*d];
+    const p2 = [P[0]+(B[0]-P[0])/lb*d, P[1]+(B[1]-P[1])/lb*d];
+    const N = 10;
+    for (let k = 0; k <= N; k++) {
+      const t = k/N, u = 1-t;
+      out.push({ x:u*u*p1[0]+2*u*t*P[0]+t*t*p2[0], z:u*u*p1[1]+2*u*t*P[1]+t*t*p2[1] });
+    }
+  }
+  const cum = [0];
+  for (let i = 1; i < out.length; i++) cum.push(cum[i-1] + Math.hypot(out[i].x-out[i-1].x, out[i].z-out[i-1].z));
+  return { pts:out, cum, len:cum[cum.length-1] };
+}
+function pathAt(path, s) {
+  s = Math.max(0, Math.min(path.len, s));
+  let i = 1;
+  while (i < path.cum.length - 1 && path.cum[i] < s) i++;
+  const a = path.pts[i-1], b = path.pts[i], seg = path.cum[i]-path.cum[i-1] || 1;
+  const t = (s - path.cum[i-1]) / seg;
+  return { x:a.x+(b.x-a.x)*t, z:a.z+(b.z-a.z)*t, tx:(b.x-a.x)/seg, tz:(b.z-a.z)/seg };
+}
+const LINEUP_PATHS = L.HOLDS.map(h => buildPath([[h.x, L.HOLD_Z], [h.x, L.RWY_Z], [h.x + 12, L.RWY_Z]], 8));
+const linkFor = px => L.LINKS.find(c => c + 8 <= px - 1);       // 後推終點以南最近的連接道
+/** 離場路線：後推終點 → 內滑行道 → 連接道 → 外滑行道 → 等待點 */
+function depPath(px, hi) {
+  const h = L.HOLDS[hi], cx = linkFor(px);
+  return buildPath([[px, L.TWY_Z], [cx + 8, L.TWY_Z], [cx - 8, L.OUT_Z], [h.x, L.OUT_Z], [h.x, L.HOLD_Z]], 6);
+}
+/** 等待點分配：S5（交叉口）同時只收一架、且連接道須在其北方；其餘走 S1 */
+function pickHold(sim, px) {
+  const busy = sim.planes.some(q => q.hold === 1 && (q.state === S.TAXI || q.state === S.HOLD));
+  return !busy && linkFor(px) - 8 >= L.HOLDS[1].x + 10 ? 1 : 0;
+}
+// 02L 脫離道：R1、R2 為快速脫離道（約 30° 斜出，可較高速離開跑道），R3 為跑道盡頭直角脫離
+const EXITS = [{ id:'R1', xs:0, fast:true, w:0.4 }, { id:'R2', xs:50, fast:true, w:0.4 }, { id:'R3', xs:L.EXIT2_X, fast:false, w:0.2 }].map(e => ({
+  ...e,
+  path: buildPath(e.fast ? [[L.TD_X, L.RWY2_Z], [e.xs, L.RWY2_Z], [e.xs + 22, L.PAR_Z], [e.xs + 30, L.PAR_Z]]
+                         : [[L.TD_X, L.RWY2_Z], [e.xs, L.RWY2_Z], [e.xs, L.PAR_Z]], 8),
+  mx: e.fast ? e.xs + 30 : e.xs,            // 併入平行滑行道的位置
+  exitS: e.xs - L.TD_X - 8,                 // 開始轉出時沿路徑的距離
+  ev: e.fast ? 11 : 6.5,                    // 轉出時的目標速度
+}));
+/** 脫離道是否可用：平行滑行道上不可有尚未通過併入點的滑入機。
+ *  同一時間只有一架在 02L 降落，滑入機只會往前走，所以一旦可用就會一直可用。 */
+function exitSafe(sim, i) {
+  const e = EXITS[i];
+  return !sim.planes.some(q => q.state === S.TAXI_IN && (
+    (Math.abs(q.z - L.PAR_Z) < 4 && q.x < e.mx + 14) ||
+    (!e.fast && Math.abs(q.x - L.EXIT2_X) < 4 && q.z < L.PAR_Z + 14)));
+}
+/** 著陸時選脫離道：在可用者中按權重隨機；都不可用就選 R3，並在轉出前於跑道上等候 */
+function chooseExit(sim) {
+  const ok = EXITS.map((e, i) => i).filter(i => exitSafe(sim, i));
+  if (!ok.length) return EXITS.length - 1;
+  let r = sim.rng()*ok.reduce((t, i) => t + EXITS[i].w, 0);
+  for (const i of ok) { r -= EXITS[i].w; if (r <= 0) return i; }
+  return ok[ok.length - 1];
+}
+const VEH_PATH = buildPath(L.VEH, 5);
+const SKY_PATH = buildPath(L.SKY, 5);
+const BUS_PATH = buildPath(L.BUS, 5);
+/* 陸側車流：靠左行駛（新加坡），去程與回程各一線，兩端掉頭；所有車同速、等距，位置只由模擬時間決定 */
+const CAR_PATH = buildPath(L.CAR, 5), CAR_R = 1.55, CAR_V = 7.5, CL = CAR_PATH.len, UT = Math.PI*CAR_R, CAR_LOOP = 2*CL + 2*UT;
+function carPose(u) {
+  u = ((u % CAR_LOOP) + CAR_LOOP) % CAR_LOOP;
+  const uturn = (a, tx, tz, f) => {                 // 以端點為圓心掉頭：左線 → 對向左線
+    const lx = tz, lz = -tx, c = Math.cos(f), s = Math.sin(f);
+    return { x: a.x + (lx*c + tx*s)*CAR_R, z: a.z + (lz*c + tz*s)*CAR_R, h: Math.atan2(-lx*s + tx*c, -lz*s + tz*c) };
+  };
+  if (u < CL) { const a = pathAt(CAR_PATH, u); return { x: a.x + a.tz*CAR_R, z: a.z - a.tx*CAR_R, h: Math.atan2(a.tx, a.tz) }; }
+  u -= CL;
+  if (u < UT) { const a = pathAt(CAR_PATH, CL); return uturn(a, a.tx, a.tz, u/CAR_R); }
+  u -= UT;
+  if (u < CL) { const a = pathAt(CAR_PATH, CL - u); return { x: a.x - a.tz*CAR_R, z: a.z + a.tx*CAR_R, h: Math.atan2(-a.tx, -a.tz) }; }
+  const a = pathAt(CAR_PATH, 0); return uturn(a, -a.tx, -a.tz, (u - CL)/CAR_R);
+}
+const CARS = [0xe9edf2, 0x9aa3ad, 0x22262e, 0xb3262c, 0x1f6fd1, 0xf2c230, 0x2a5aa8, 0x707a86, 0xe9edf2, 0x1f6fd1, 0x3c6e47, 0xf2c230]
+  .map((color, i) => ({ color, taxi: i === 4 || i === 5 || i === 9 || i === 11, phase: i*CAR_LOOP/12 }));
+const TAXI_RANK = [[66, -41.15], [68.6, -41.15], [71.2, -41.15], [73.8, -41.15], [24, -28.7], [26.6, -28.7], [29.2, -28.7]]   // T1、T2 的士站
+  .map(([x, z], i) => ({ x, z, color: i % 3 === 1 ? 0xf2c230 : 0x1f6fd1 }));
+const SKY_STOPS = [0, L.SKY[0][0] - 18, SKY_PATH.len];                                       // T1、T2、T3 站
+const SKY_LEGS = (() => { const seq = [0, 1, 2, 1]; return seq.map((a, k) => { const b = seq[(k+1) % 4]; return [SKY_STOPS[a], SKY_STOPS[b]]; }); })();
+
+function fmtClock(simT) {
+  const c = Math.floor(CLOCK_BASE + simT*CLOCK_SCALE) % 86400;
+  return String(Math.floor(c/3600)).padStart(2,'0') + ':' + String(Math.floor(c%3600/60)).padStart(2,'0');
+}
+
+function createSim(seed = 20261203) {
+  const sim = {
+    time: 0, paused: false, speed: 1, rng: mulberry32(seed),
+    planes: [],
+    stands: L.STANDS.map(s => ({ ...s, occ: null,
+      pushPath: buildPath([[s.x,s.z],[s.x,L.TWY_Z],[s.x+10,L.TWY_Z]], 8),
+      inPaths:  EXITS.map(e => buildPath([[e.mx, L.PAR_Z], ...(e.fast ? [[L.EXIT2_X, L.PAR_Z]] : []), [L.EXIT2_X, L.TWY_Z], [s.x, L.TWY_Z], [s.x, s.z]], 7)) })),
+    rw: { dep: { name:'02C', owner: null, busy: 0 }, arr: { name:'02L', owner: null, busy: 0 } },   // 每條跑道各自互斥
+    stats: { departed: 0, arrived: 0, cycles: 0, taxiOutSum: 0, taxiOutN: 0 },
+    events: [], eventSeq: 0,
+    vehicles: [0, 80, 190].map(phase => ({ phase, x:0, z:0, h:0 })),
+    skytrain: { s: 0, moving: false },
+    bus: { s: 0, dir: 1, at: 'T2' },
+    special: { active:false, nextAt:28, t0:0, dur:30, x:0, y:0, z:0, fade:0, heading:-Math.PI/2, passes:0 },
+    audit: { maxOnRunway: 0, ownerMismatch: 0, maxL: 0, maxC: 0 },
+  };
+  const startStands = [1, 2, 4, 6, 8, 10, 11, 13];
+  for (let i = 0; i < N_PLANES; i++) {
+    const p = { id:i, airline:AIRLINES[i], flight:'', dir:'dep', route:null, stand:null, lastStand:null,
+      state:S.PARKED, path:null, hold:null, exit:2, s:0, v:0, vy:0, x:0, y:0, z:0, heading:H_NORTH, pitch:0, spawn:1,
+      timer:0, queued:false, tPush:0 };
+    sim.planes.push(p);
+    if (i < startStands.length) { parkAt(sim, p, startStands[i]); p.timer = 5 + i*11; assignFlight(sim, p, 'dep'); }
+    else toInbound(sim, p, [3, 12, 22, 34][i - startStands.length], false);
+  }
+  stepAmbient(sim);
+  logEvent(sim, 'sys', '模擬開始（DEMO，虛構航班）', null);
+  return sim;
+}
+function assignFlight(sim, p, dir) {
+  p.dir = dir;
+  p.flight = p.airline.code + ' ' + (100 + Math.floor(sim.rng()*880));
+  p.route = DESTS[Math.floor(sim.rng()*DESTS.length)];
+}
+function parkAt(sim, p, idx) {
+  const st = sim.stands[idx];
+  st.occ = p.id; p.stand = idx;
+  setState(sim, p, S.PARKED);
+  p.x = st.x; p.y = 0; p.z = st.z; p.heading = H_NORTH; p.pitch = 0; p.v = 0; p.spawn = 1;
+}
+function toInbound(sim, p, delay, log) {
+  assignFlight(sim, p, 'arr');
+  setState(sim, p, S.INBOUND);
+  p.timer = delay; p.spawn = 0; p.stand = null; p.path = null; p.s = 0; p.v = 0; p.vy = 0; p.pitch = 0;
+  p.x = L.APP_X - 60; p.y = 20; p.z = L.RWY2_Z;
+  if (log) logEvent(sim, 'sys', `排程：${p.flight}（由 ${p.route[1]}）預計 ${fmtClock(sim.time + delay + 4)} 抵達`, p.id);
+}
+function logEvent(sim, kind, text, planeId) {
+  sim.events.push({ seq: ++sim.eventSeq, t: sim.time, kind, text, planeId });
+  if (sim.events.length > 60) sim.events.shift();
+}
+function setState(sim, p, st) { p.state = st; p.queued = false; }
+
+// 地面避讓：沿自身路徑往前看，前方（行進方向半平面）有飛機在 8 單位內 → 在其前 6 單位停下
+const OBST = new Set([S.PARKED, S.PUSHBACK, S.TAXI, S.HOLD, S.TAXI_IN, S.LINEUP]);
+function aheadStop(sim, p) {
+  const path = p.path, end = Math.min(path.len, p.s + 26), here = pathAt(path, p.s);
+  for (let u = p.s + 2; u <= end; u += 1.5) {
+    const a = pathAt(path, u);
+    for (const q of sim.planes) {
+      if (q === p || !OBST.has(q.state) || q.y > 1) continue;
+      const dx = q.x - a.x, dz = q.z - a.z;
+      if (dx*dx + dz*dz < 64 && (q.x - p.x)*here.tx + (q.z - p.z)*here.tz > 0) return u - 6;
+      if (q.state === S.PUSHBACK) {                       // 後推中的飛機：連同它的後推終點一併避讓
+        const e = q.path.pts[q.path.pts.length - 1], ex = e.x - a.x, ez = e.z - a.z;
+        if (ex*ex + ez*ez < 64 && (e.x - p.x)*here.tx + (e.z - p.z)*here.tz > 0) return u - 6;
+      }
+    }
+  }
+  return path.len;
+}
+function pushbackClear(sim, p) {
+  const st = sim.stands[p.stand];
+  for (const q of sim.planes) {
+    if (q === p) continue;
+    if (q.state === S.PUSHBACK && Math.abs(q.x - st.x) < 26) return false;              // 鄰近機位同時後推
+    if ((q.state === S.TAXI || q.state === S.TAXI_IN) && q.x > st.x - 9 && q.x < st.x + 40 && q.z > st.z + 1 && q.z < L.OUT_Z - 2) return false;   // 內滑行道與連接道上的飛機
+  }
+  return true;
+}
+function moveAlong(p, dt, vmax, acc, dec, stopS) {
+  const dist = stopS - p.s;
+  const vt = dist <= 0 ? 0 : Math.min(vmax, Math.sqrt(2*dec*dist));
+  p.v = p.v < vt ? Math.min(vt, p.v + acc*dt) : Math.max(vt, p.v - 12*dt);
+  if (dist > 0) p.s = Math.min(stopS, p.s + p.v*dt);
+  if (stopS - p.s < 0.02) { p.s = Math.max(p.s, stopS); p.v = 0; }
+}
+function turnToward(p, target, dt, rate = 8) {
+  let d = target - p.heading;
+  while (d > Math.PI) d -= 2*Math.PI;
+  while (d < -Math.PI) d += 2*Math.PI;
+  p.heading += d * Math.min(1, dt*rate);
+}
+function followPath(p, dt, reverse) {
+  const a = pathAt(p.path, p.s);
+  p.x = a.x; p.z = a.z;
+  turnToward(p, reverse ? Math.atan2(-a.tx, -a.tz) : Math.atan2(a.tx, a.tz), dt);
+}
+
+/** 跑道調度：分隔運行。02C 只給起飛、02L 只給降落，各有唯一授權點（sim.rw.*.owner） */
+function dispatchRunway(sim) {
+  const rd = sim.rw.dep, ra = sim.rw.arr;
+  if (rd.owner === null) {
+    let dep = null;
+    for (const p of sim.planes) if (p.state === S.HOLD && p.timer <= 0 && (!dep || p.timer < dep.timer)) dep = p;
+    if (dep) {
+      rd.owner = dep.id;                                  // ← 02C 互斥：唯一取得點
+      setState(sim, dep, S.LINEUP); dep.path = LINEUP_PATHS[dep.hold]; dep.s = 0;
+      logEvent(sim, 'rwy', `${dep.flight} 獲准由 ${L.HOLDS[dep.hold].id} 進入跑道 02C 起飛`, dep.id);
+    }
+  }
+  if (ra.owner === null) {
+    let arr = null;
+    for (const p of sim.planes) if (p.state === S.INBOUND && p.timer <= 0 && (!arr || p.timer < arr.timer)) arr = p;
+    const free = [];
+    sim.stands.forEach((s, i) => { if (s.occ === null) free.push(i); });
+    if (arr && free.length) {
+      ra.owner = arr.id;                                  // ← 02L 互斥：唯一取得點
+      const idx = free[Math.floor(sim.rng()*free.length)], st = sim.stands[idx];
+      st.occ = arr.id; arr.stand = idx;
+      setState(sim, arr, S.APPROACH); arr.exit = chooseExit(sim);   // 預定脫離道（著陸時再確認）
+      arr.x = L.APP_X; arr.z = L.RWY2_Z; arr.y = (L.TD_X - L.APP_X)*GLIDE; arr.heading = Math.PI/2; arr.v = 30; arr.pitch = 0.07; arr.spawn = 0;
+      logEvent(sim, 'rwy', `${arr.flight} 獲准降落 02L，指派 ${st.term} ${st.name}`, arr.id);
+    }
+  }
+}
+
+function stepPlane(sim, p, dt) {
+  switch (p.state) {
+    case S.INBOUND: p.timer -= dt; break;                 // 何時進場由 dispatchRunway 決定
+    case S.APPROACH: {
+      p.x += p.v*dt; p.z = L.RWY2_Z; p.heading = Math.PI/2;
+      p.y = Math.max(0, (L.TD_X - p.x)*GLIDE);
+      p.pitch += (0.07 - p.pitch)*Math.min(1, dt*2);
+      p.spawn = Math.max(0, Math.min(1, (p.x - L.APP_X)/18));
+      if (p.x >= L.TD_X) {
+        p.y = 0; if (!exitSafe(sim, p.exit)) p.exit = chooseExit(sim); setState(sim, p, S.LANDING); p.path = EXITS[p.exit].path; p.s = p.x - L.TD_X;
+        logEvent(sim, 'rwy', `${p.flight} 於跑道 02L 著陸，預計經 ${EXITS[p.exit].id} 脫離`, p.id);
+      }
+      break;
+    }
+    case S.LANDING: {
+      const ex = EXITS[p.exit], dEx = ex.exitS - p.s;
+      let vt = dEx > 0 ? Math.sqrt(ex.ev*ex.ev + 7.2*dEx) : Math.min(ex.ev, Math.sqrt(36 + 4*(p.path.len - p.s)));
+      const wait = !ex.fast && !exitSafe(sim, p.exit);      // R3 尚不可用：在跑道上、轉出前停住等候
+      if (wait) vt = Math.min(vt, dEx > 0 ? Math.sqrt(7.2*dEx) : 0);
+      p.queued = wait && p.v < 0.05;
+      if (p.v > vt) p.v = Math.max(vt, p.v - 7*dt);
+      else if (p.v < vt && p.v < ex.ev) p.v = Math.min(vt, ex.ev, p.v + 3*dt);
+      p.s = Math.min(wait ? Math.max(p.s, ex.exitS) : p.path.len, p.s + p.v*dt);
+      followPath(p, dt, false);
+      p.pitch += (0 - p.pitch)*Math.min(1, dt*3);
+      if (p.s >= p.path.len) {
+        sim.rw.arr.owner = null;                          // ← 完全脫離 02L 才釋放
+        sim.stats.arrived++;
+        const st = sim.stands[p.stand];
+        setState(sim, p, S.TAXI_IN); p.path = st.inPaths[p.exit]; p.s = 0; p.v = Math.min(p.v, 7);
+        logEvent(sim, 'gnd', `${p.flight} 經 ${EXITS[p.exit].id} ${EXITS[p.exit].fast ? '快速脫離道' : '跑道盡頭'}脫離 02L，滑行前往 ${st.term} ${st.name}`, p.id);
+      }
+      break;
+    }
+    case S.TAXI_IN: {
+      const stopS = aheadStop(sim, p);
+      moveAlong(p, dt, 8, 4, 4, stopS);
+      p.queued = p.v < 0.05 && stopS < p.path.len - 0.01;
+      followPath(p, dt, false);
+      if (p.s >= p.path.len - 0.001) {
+        const arrFlight = p.flight, st = sim.stands[p.stand];
+        sim.stats.cycles++;
+        parkAt(sim, p, p.stand);
+        p.timer = 42 + sim.rng()*38;                      // 過站時間
+        assignFlight(sim, p, 'dep');
+        logEvent(sim, 'arr', `${arrFlight} 抵達 ${st.term} ${st.name}；接續航班 ${p.flight} 往 ${p.route[1]}`, p.id);
+      }
+      break;
+    }
+    case S.PARKED: {
+      p.spawn = Math.min(1, p.spawn + dt/1.5);
+      p.timer -= dt;
+      if (p.timer <= 0 && pushbackClear(sim, p)) {
+        const st = sim.stands[p.stand];
+        setState(sim, p, S.PUSHBACK);
+        p.path = st.pushPath; p.s = 0; p.v = 0; p.timer = 1.2; p.tPush = sim.time;
+        logEvent(sim, 'gnd', `${p.flight} 於 ${st.term} ${st.name} 開始後推`, p.id);
+      }
+      break;
+    }
+    case S.PUSHBACK: {
+      moveAlong(p, dt, 3, 2, 2, p.path.len);
+      followPath(p, dt, true);                            // 倒車：機頭與行進方向相反
+      if (p.s >= p.path.len) {
+        p.timer -= dt;
+        if (p.timer <= 0) {
+          sim.stands[p.stand].occ = null; p.lastStand = p.stand; p.stand = null;   // 機位釋放
+          const px = p.path.pts[p.path.pts.length - 1].x, hi = pickHold(sim, px);
+          setState(sim, p, S.TAXI); p.hold = hi; p.path = depPath(px, hi); p.s = 0; p.v = 0;
+          logEvent(sim, 'gnd', `${p.flight} 後推完成，經外側滑行道前往等待點 ${L.HOLDS[hi].id}`, p.id);
+        }
+      }
+      break;
+    }
+    case S.TAXI: {
+      const stopS = aheadStop(sim, p);
+      moveAlong(p, dt, 9, 4, 5, stopS);
+      p.queued = p.v < 0.05 && stopS < p.path.len - 0.01;
+      followPath(p, dt, false);
+      if (p.s >= p.path.len - 0.001) {
+        setState(sim, p, S.HOLD); p.v = 0; p.timer = 1.5;
+        logEvent(sim, 'rwy', `${p.flight} 到達等待點 ${L.HOLDS[p.hold].id}，等待跑道 02C`, p.id);
+      }
+      break;
+    }
+    case S.HOLD: p.timer -= dt; break;                    // 由 dispatchRunway 授權
+    case S.LINEUP: {
+      moveAlong(p, dt, 5, 3, 3, p.path.len + 40);        // 不煞停，滾動起飛
+      followPath(p, dt, false);
+      if (p.s >= p.path.len) {
+        setState(sim, p, S.TAKEOFF); p.x = p.path.pts[p.path.pts.length - 1].x; p.z = L.RWY_Z; p.vy = 0;
+        sim.stats.taxiOutSum += sim.time - p.tPush; sim.stats.taxiOutN++;
+        logEvent(sim, 'rwy', `${p.flight} 開始起飛滑跑`, p.id);
+      }
+      break;
+    }
+    case S.TAKEOFF:
+    case S.DEPARTING: {
+      p.v = Math.min(36, p.v + 7*dt);
+      p.x += p.v*dt;
+      turnToward(p, Math.PI/2, dt);
+      const pitchT = p.v >= 25 ? (p.state === S.TAKEOFF ? 0.22 : 0.16) : 0;
+      p.pitch += (pitchT - p.pitch) * Math.min(1, dt*2.5);
+      if (p.v >= 27) { p.vy = Math.min(8, p.vy + 6*dt); p.y += p.vy*dt; }
+      if (p.state === S.TAKEOFF && p.y > 7 && p.x > 40) {
+        setState(sim, p, S.DEPARTING);
+        sim.rw.dep.owner = null;                         // ← 釋放 02C
+        sim.stats.departed++;                            // ← 只有起飛完成才 +1
+        logEvent(sim, 'dep', `${p.flight} 起飛完成，離場前往 ${p.route[1]} ${p.route[0]}`, p.id);
+      } else if (p.state === S.DEPARTING) {
+        p.spawn = Math.max(0, Math.min(1, (150 - p.x)/22));
+        if (p.x >= 150) toInbound(sim, p, 28 + sim.rng()*30, true);   // 同一架飛機稍後以新航班回來
+      }
+      break;
+    }
+  }
+}
+/** 地勤車、輕軌、彩蛋：位置只由模擬時間決定 */
+function stepAmbient(sim) {
+  for (const v of sim.vehicles) {
+    const span = VEH_PATH.len, u = (sim.time*3.2 + v.phase) % (span*2), fwd = u < span;
+    const a = pathAt(VEH_PATH, fwd ? u : span*2 - u);
+    v.x = a.x; v.z = a.z; v.h = fwd ? Math.atan2(a.tx, a.tz) : Math.atan2(-a.tx, -a.tz);
+  }
+  { // 機場輕軌（Skytrain 風格）：T1 → T2 → T3 → T2 → T1，每站停 4 秒
+    const v = 7, dwell = 4, tr = sim.skytrain;
+    const cyc = SKY_LEGS.reduce((t, [a, b]) => t + dwell + Math.abs(b - a)/v, 0);
+    let ph = sim.time % cyc;
+    for (const [a, b] of SKY_LEGS) {
+      if (ph < dwell) { tr.s = a; tr.moving = false; break; }
+      ph -= dwell;
+      const run = Math.abs(b - a)/v;
+      if (ph < run) { tr.s = a + Math.sign(b - a)*ph*v; tr.moving = true; break; }
+      ph -= run;
+    }
+  }
+  { // T4 接駁巴士：T2 ⇄ T4 來回，兩端各停 6 秒
+    const v = 8, dwell = 6, len = BUS_PATH.len, run = len/v, ph = (sim.time + 3) % (2*(dwell + run)), b = sim.bus;
+    if (ph < dwell) { b.s = 0; b.dir = 1; b.at = 'T2'; }
+    else if (ph < dwell + run) { b.s = (ph - dwell)*v; b.dir = 1; b.at = null; }
+    else if (ph < 2*dwell + run) { b.s = len; b.dir = -1; b.at = 'T4'; }
+    else { b.s = len - (ph - 2*dwell - run)*v; b.dir = -1; b.at = null; }
+  }
+  const sp = sim.special;          // 彩蛋：特殊塗裝機偶爾低空通場（不使用跑道、不計入統計）
+  if (!sp.active && sim.time >= sp.nextAt) {
+    sp.active = true; sp.t0 = sim.time; sp.passes++;
+    logEvent(sim, 'egg', '塔台：一架不明彩繪機正沿 02R 低空通場…', null);
+  }
+  if (sp.active) {
+    const k = (sim.time - sp.t0) / sp.dur;
+    sp.x = 150 - 300*k; sp.z = L.RWY3_Z; sp.y = 15 + Math.sin(k*Math.PI)*3;
+    sp.fade = Math.max(0, Math.min(1, k*9, (1-k)*9));
+    if (k >= 1) { sp.active = false; sp.nextAt = sim.time + 55 + sim.rng()*55; }
+  }
+}
+const DEP_RWY = new Set([S.LINEUP, S.TAKEOFF]), ARR_RWY = new Set([S.APPROACH, S.LANDING]);
+function stepSim(sim, dt) {
+  sim.time += dt;
+  dispatchRunway(sim);
+  for (const p of sim.planes) stepPlane(sim, p, dt);
+  for (const k of ['dep', 'arr']) if (sim.rw[k].owner !== null) sim.rw[k].busy += dt;
+  stepAmbient(sim);
+  // 稽核：每條跑道各自互斥（實體位置 + 邏輯狀態）
+  let onC = 0, onL = 0, logC = 0, logL = 0;
+  for (const p of sim.planes) {
+    if (p.y < 7 && Math.abs(p.z - L.RWY_Z) < L.RWY_W/2 && p.x > L.RWY_X0 && p.x < L.RWY_X1) onC++;
+    if (p.y < 7 && Math.abs(p.z - L.RWY2_Z) < L.RWY_W/2 && p.x > L.RWY2_X0 && p.x < L.RWY2_X1) onL++;
+    if (DEP_RWY.has(p.state)) logC++;
+    if (ARR_RWY.has(p.state)) logL++;
+  }
+  const a = sim.audit;
+  a.maxC = Math.max(a.maxC, onC); a.maxL = Math.max(a.maxL, onL); a.maxOnRunway = Math.max(a.maxC, a.maxL);
+  if (logC > 1 || (logC === 1) !== (sim.rw.dep.owner !== null)) a.ownerMismatch++;
+  if (logL > 1 || (logL === 1) !== (sim.rw.arr.owner !== null)) a.ownerMismatch++;
+}
+
+/** 選取航班的地面路線預覽（唯讀推算，不改動 sim）。want=false 時只回傳文字 */
+const DEP_MEMO = new Map();
+const depPathMemo = (px, hi) => { const k = px + '|' + hi; if (!DEP_MEMO.has(k)) DEP_MEMO.set(k, depPath(px, hi)); return DEP_MEMO.get(k); };
+const ROLLS = L.HOLDS.map(h => buildPath([[h.x + 12, L.RWY_Z], [h.x + 70, L.RWY_Z]], 1));
+function routeOf(sim, p, want = true) {
+  const out = [], st = p.stand === null ? null : sim.stands[p.stand];
+  const add = (path, s0) => {
+    if (!want) return;
+    for (let u = Math.max(0, s0); u < path.len; u += 1.4) { const a = pathAt(path, u); out.push(a.x, a.z); }
+    const e = path.pts[path.pts.length - 1]; out.push(e.x, e.z);
+  };
+  const tail = hi => { add(LINEUP_PATHS[hi], 0); add(ROLLS[hi], 0); };
+  const where = st ? `${st.term} ${st.name}` : '';
+  switch (p.state) {
+    case S.PARKED: case S.PUSHBACK: {
+      const pp = st.pushPath, px = pp.pts[pp.pts.length - 1].x, hi = pickHold(sim, px);
+      add(pp, p.state === S.PUSHBACK ? p.s : 0); add(depPathMemo(px, hi), 0); tail(hi);
+      return { pts: out, kind: 'dep', text: `後推 → 外側滑行道 → 等待點 ${L.HOLDS[hi].id} → 02C 起飛` };
+    }
+    case S.TAXI: case S.HOLD:
+      add(p.path, p.s); tail(p.hold);
+      return { pts: out, kind: 'dep', text: `滑行 → 等待點 ${L.HOLDS[p.hold].id} → 02C 起飛` };
+    case S.LINEUP:
+      add(p.path, p.s); add(ROLLS[p.hold], 0);
+      return { pts: out, kind: 'dep', text: '進入跑道 02C → 起飛' };
+    case S.TAKEOFF:
+      if (want && p.y < 1) for (let x = p.x; x < L.HOLDS[p.hold].x + 70; x += 1.4) out.push(x, L.RWY_Z);
+      return { pts: out, kind: 'dep', text: '02C 起飛滑跑中' };
+    case S.APPROACH: {
+      const e = EXITS[p.exit]; add(e.path, 0); add(st.inPaths[p.exit], 0);
+      return { pts: out, kind: 'arr', text: `02L 著陸 → ${e.id} 脫離 → 滑行至 ${where}` };
+    }
+    case S.LANDING:
+      add(p.path, p.s); add(st.inPaths[p.exit], 0);
+      return { pts: out, kind: 'arr', text: `${EXITS[p.exit].id} 脫離 → 滑行至 ${where}` };
+    case S.TAXI_IN:
+      add(p.path, p.s);
+      return { pts: out, kind: 'arr', text: `滑行至 ${where} 停泊` };
+    case S.INBOUND: return { pts: out, kind: null, text: p.timer > 0 ? '航路中，尚未進場' : '等候 02L 降落許可' };
+    default: return { pts: out, kind: null, text: '已離場' };
+  }
+}
+
+/* =====================================================================
+   2. DERIVED VIEW （所有面板的唯一資料來源）
+   ===================================================================== */
+function statusText(p) {
+  if (p.state === S.INBOUND && p.timer <= 0) return '盤旋等候降落';
+  let t = STATE_LABEL[p.state];
+  if (p.state === S.TAXI && p.queued) t += ' · 排隊';
+  if (p.state === S.TAXI_IN && p.queued) t += ' · 讓行';
+  if (p.state === S.LANDING && p.queued) t += ' · 等候脫離';
+  if (p.state === S.PARKED && p.timer <= 0) t += ' · 候後推許可';
+  return t;
+}
+function gateStatus(p) {
+  if (!p) return ['空置', ''];
+  if (p.state === S.PARKED) return [p.timer < 22 ? '登機中' : '地勤作業', 'on'];
+  if (p.state === S.PUSHBACK) return ['後推中', 'push'];
+  if (p.state === S.TAXI_IN) return ['滑入中', 'in'];
+  return ['待抵達', 'in'];
+}
+function deriveView(sim) {
+  const c = {}; for (const k in S) c[k] = 0;
+  let queued = 0;
+  for (const p of sim.planes) { c[p.state]++; if (p.state === S.TAXI && p.queued) queued++; }
+  const own = r => r.owner === null ? null : sim.planes[r.owner].flight;
+  return {
+    clock: fmtClock(sim.time), tplus: sim.time,
+    departed: sim.stats.departed, arrived: sim.stats.arrived,
+    parked: c.PARKED, ground: c.PUSHBACK + c.TAXI + c.TAXI_IN - queued, holding: c.HOLD + queued,
+    airborne: c.APPROACH + c.LANDING + c.LINEUP + c.TAKEOFF + c.DEPARTING, inbound: c.INBOUND,
+    standsUsed: sim.stands.filter(s => s.occ !== null).length, standsTotal: sim.stands.length,
+    rwDep: own(sim.rw.dep), rwArr: own(sim.rw.arr),
+    avgTaxiMin: sim.stats.taxiOutN ? sim.stats.taxiOutSum/sim.stats.taxiOutN*CLOCK_SCALE/60 : null,
+    utilDep: sim.time > 0 ? sim.rw.dep.busy/sim.time : 0, utilArr: sim.time > 0 ? sim.rw.arr.busy/sim.time : 0,
+    counts: c,
+    terminals: L.TERMS.map(t => {
+      const gates = sim.stands.filter(s => s.term === t.id).map(s => {
+        const p = s.occ === null ? null : sim.planes[s.occ], [status, cls] = gateStatus(p);
+        return { gate: s.name, flight: p ? p.flight : null, planeId: p ? p.id : null, status, cls };
+      });
+      return { id: t.id, name: t.name, gates, used: gates.filter(g => g.flight).length };
+    }),
+    flights: sim.planes.map(p => {
+      const st = p.stand === null ? null : sim.stands[p.stand];
+      return {
+        id: p.id, flight: p.flight, airline: p.airline.name, dir: p.dir, route: p.route, state: p.state,
+        status: statusText(p),
+        routeText: (p.dir === 'arr' ? '由 ' : '往 ') + p.route[1] + ' ' + p.route[0],
+        standText: st ? `${st.term} · ${st.name}` : p.dir === 'arr' ? '待分配' : '—',
+        standLong: st ? `${st.term} ${termOf(st.term).name} · ${st.name}${st.remote ? '（遠端機位）' : ''}` : p.dir === 'arr' ? '待分配' : '已離開機位',
+        when: p.state === S.PARKED ? `預計後推 ${fmtClock(sim.time + Math.max(0, p.timer))}`
+            : p.state === S.INBOUND ? (p.timer > 0 ? `預計抵達 ${fmtClock(sim.time + p.timer + 4)}` : '等候降落許可')
+            : p.dir === 'arr' ? '抵達中' : '已離開機位',
+      };
+    }),
+  };
+}
+
+/* =====================================================================
+   3. APP
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const sim = createSim();
+const ui = { selected: null, night: true, lite: false, eggFound: 0, lastEventSeq: -1, toastTimer: 0 };
+
+let THREE, OrbitControls;
+try {
+  THREE = await import('three');
+  ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js'));
+} catch (err) {
+  window.showFatal('無法載入 Three.js（CDN）',
+    '3D 函式庫下載失敗，可能是離線、防火牆或 CDN 暫時無法連線。',
+    '請確認可連線到 <code>cdn.jsdelivr.net</code> 後重新整理。<br>錯誤：<code>' + String(err && err.message || err) + '</code>');
+  throw err;
+}
+
+let PP = null;   // 後製（泛光）為選用：載入失敗時直接渲染，不影響模擬
+try {
+  const [a, b, c, d] = await Promise.all([
+    import('three/addons/postprocessing/EffectComposer.js'), import('three/addons/postprocessing/RenderPass.js'),
+    import('three/addons/postprocessing/UnrealBloomPass.js'), import('three/addons/postprocessing/OutputPass.js')]);
+  PP = { EffectComposer:a.EffectComposer, RenderPass:b.RenderPass, UnrealBloomPass:c.UnrealBloomPass, OutputPass:d.OutputPass };
+} catch (err) { console.warn('後製模組載入失敗，改用直接渲染', err); }
+
+const canvas = $('scene'), stage = $('stage');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+} catch (err) {
+  window.showFatal('此裝置無法使用 WebGL',
+    '瀏覽器未能建立 WebGL 繪圖環境，3D 場景無法顯示。',
+    '請更新瀏覽器或顯示卡驅動，或在瀏覽器設定中啟用硬體加速。<br>錯誤：<code>' + String(err && err.message || err) + '</code>');
+  throw err;
+}
+canvas.addEventListener('webglcontextlost', e => {
+  e.preventDefault();
+  window.showFatal('WebGL 環境中斷', '顯示卡環境已遺失，請重新整理頁面。', '');
+});
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-100, 100, 60, -60, 1, 800);
+const CAM_TARGET = new THREE.Vector3(-5, 0, -13);
+camera.position.copy(CAM_TARGET).add(new THREE.Vector3(1, 0.82, 1).multiplyScalar(170));
+camera.lookAt(CAM_TARGET);
+const controls = new OrbitControls(camera, canvas);
+controls.target.copy(CAM_TARGET);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.minZoom = 0.55; controls.maxZoom = 6;
+controls.maxPolarAngle = 1.45; controls.minPolarAngle = 0.15;
+controls.update(); controls.saveState();
+
+/* ---------- shared geometry / materials ---------- */
+const G = {
+  box: new THREE.BoxGeometry(1, 1, 1),
+  fuselage: new THREE.CylinderGeometry(0.62, 0.62, 6.4, 10).rotateX(Math.PI/2),
+  nose: new THREE.CylinderGeometry(0.16, 0.62, 1.5, 10).rotateX(Math.PI/2),
+  tail: new THREE.CylinderGeometry(0.62, 0.2, 2.2, 10).rotateX(Math.PI/2),
+  engine: new THREE.CylinderGeometry(0.3, 0.26, 1.2, 8).rotateX(Math.PI/2),
+  dot: new THREE.SphereGeometry(0.22, 6, 4),
+  ring: new THREE.RingGeometry(5.4, 6.1, 40).rotateX(-Math.PI/2),
+  pool: new THREE.CircleGeometry(10, 24).rotateX(-Math.PI/2),
+  tree: new THREE.ConeGeometry(1.1, 3, 6),
+  cone: new THREE.ConeGeometry(1, 1, 16, 1, true).translate(0, -0.5, 0).rotateX(-Math.PI/2),   // 頂點在原點，朝 +Z 展開
+};
+/* 程序化貼圖（canvas 即時繪製，無外部素材） */
+function canvasTex(w, h, draw, rx = 1, ry = 1) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h, mulberry32(w*31 + h));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 4;
+  return t;
+}
+function speckle(g, w, h, r, n, lo, hi, a) {
+  for (let i = 0; i < n; i++) { const v = Math.floor(lo + r()*(hi - lo)); g.fillStyle = `rgba(${v},${v},${Math.min(255, v + 8)},${a})`; g.fillRect(r()*w, r()*h, 1 + r()*2, 1 + r()*2); }
+}
+const TEX = {
+  grass: canvasTex(256, 256, (g, w, h, r) => {
+    g.fillStyle = '#2f6b4a'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 70; i++) { g.fillStyle = ['rgba(60,130,80,.22)', 'rgba(30,90,60,.25)', 'rgba(90,140,70,.14)'][i % 3]; g.fillRect(r()*w - 20, r()*h - 20, 20 + r()*70, 14 + r()*50); }
+    for (let y = 0; y < h; y += 32) { g.fillStyle = 'rgba(255,255,255,.035)'; g.fillRect(0, y, w, 16); }
+    speckle(g, w, h, r, 1800, 30, 120, 0.10);
+  }, 8.6, 4.2),
+  asphalt: canvasTex(256, 256, (g, w, h, r) => { g.fillStyle = '#3a4254'; g.fillRect(0, 0, w, h); speckle(g, w, h, r, 3500, 20, 130, 0.16); }, 24, 1),
+  apron: canvasTex(512, 512, (g, w, h, r) => {
+    g.fillStyle = '#6d7688'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 4; i++) { const v = (i % 3 === 0) ? 255 : 0; g.fillStyle = `rgba(${v},${v},${v},.018)`; g.fillRect((i%2)*256, Math.floor(i/2)*256, 256, 256); }
+    speckle(g, w, h, r, 5000, 60, 190, 0.10);
+    for (let i = 0; i < 7; i++) { const x = r()*w, y = r()*h, R = 14 + r()*30, gr = g.createRadialGradient(x, y, 0, x, y, R); gr.addColorStop(0, 'rgba(20,22,30,.28)'); gr.addColorStop(1, 'rgba(20,22,30,0)'); g.fillStyle = gr; g.fillRect(x - R, y - R, R*2, R*2); }
+    g.strokeStyle = 'rgba(25,30,42,.6)'; g.lineWidth = 3;
+    for (let k = 0; k <= 2; k++) { g.beginPath(); g.moveTo(k*256, 0); g.lineTo(k*256, h); g.moveTo(0, k*256); g.lineTo(w, k*256); g.stroke(); }
+  }, 12.3, 2.4),
+  runway: canvasTex(2048, 128, (g, w, h, r) => {
+    g.fillStyle = '#272c38'; g.fillRect(0, 0, w, h);
+    const band = g.createLinearGradient(0, 0, 0, h); band.addColorStop(0, 'rgba(0,0,0,.18)'); band.addColorStop(.5, 'rgba(255,255,255,.05)'); band.addColorStop(1, 'rgba(0,0,0,.18)');
+    g.fillStyle = band; g.fillRect(0, 0, w, h);
+    speckle(g, w, h, r, 9000, 15, 110, 0.16);
+    for (const [x0, x1] of [[0.07, 0.34], [0.66, 0.93]]) for (let i = 0; i < 420; i++) {       // 落地區胎痕
+      const lane = (r() < .5 ? -1 : 1) * (10 + r()*12), x = (x0 + r()*(x1 - x0))*w;
+      g.fillStyle = `rgba(6,6,9,${0.05 + r()*0.10})`; g.fillRect(x, h/2 + lane + (r() - .5)*7, 30 + r()*130, 1 + r()*2.2);
+    }
+    g.fillStyle = 'rgba(240,242,248,.85)'; g.fillRect(0, 5, w, 3); g.fillRect(0, h - 8, w, 3);  // 邊線
+  }),
+};
+TEX.glow = canvasTex(128, 128, (g, w, h) => {
+  const gr = g.createRadialGradient(w/2, h/2, 0, w/2, h/2, w/2);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,.38)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, w, h);
+});
+const std = (color, roughness, metalness, extra) => new THREE.MeshStandardMaterial(Object.assign({ color, roughness, metalness, flatShading: true }, extra));
+const lam = (color, extra) => new THREE.MeshLambertMaterial(Object.assign({ color, flatShading: true }, extra));
+const M = {
+  grass: lam(0xffffff, { map: TEX.grass }), soil: lam(0x2a2430), sand: lam(0xcdbb8c),
+  water: std(0x12406a, 0.18, 0.45, { flatShading: false }),
+  asphalt: lam(0xffffff, { map: TEX.runway }), taxi: lam(0xffffff, { map: TEX.asphalt }), apron: lam(0xffffff, { map: TEX.apron }),
+  white: new THREE.MeshBasicMaterial({ color: 0xf4f6fa }), yellow: new THREE.MeshBasicMaterial({ color: 0xf2c230 }),
+  concrete: lam(0xc9d2e0), t1: lam(0xcbbfa8), t2: lam(0xb7c4d8), t3: lam(0xdde4ee), t4: lam(0xc8d6cf), fin4: lam(0xe0a458),
+  fall: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 2.2, 2.6) }),
+  rail: std(0x8792a6, 0.5, 0.6), train: std(0xf2f5fa, 0.35, 0.3), roof: std(0xe8edf5, 0.42, 0.45), dark: lam(0x4a5468),
+  body: std(0xf5f7fb, 0.38, 0.12), engine: std(0x9aa4b8, 0.3, 0.8),
+  window: new THREE.MeshBasicMaterial({ color: 0xffd27a }),
+  windowInst: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  cabin: new THREE.MeshBasicMaterial({ color: 0xffd27a }),
+  navR: new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 0.25, 0.25) }),
+  navG: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 4, 0.6) }),
+  strobe: new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 5, 5.5) }),
+  landing: new THREE.MeshBasicMaterial({ color: new THREE.Color(7, 6.6, 5.6) }),
+  headPool: new THREE.MeshBasicMaterial({ color: 0xfff0d0, map: TEX.glow, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false }),
+  cone: new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0.05, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+  dome: std(0x8fe3ec, 0.12, 0.35, { emissive: 0x2aa8b8, emissiveIntensity: 0.8, transparent: true, opacity: 0.9 }),
+  tree: lam(0x2c7a4b), vehY: lam(0xf2c230), vehW: lam(0xe9edf3), bus: lam(0x2bb673), road: lam(0x3a4150),
+  beacon: new THREE.MeshBasicMaterial({ color: 0xff3b3b }),
+  lights: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  pool: new THREE.MeshBasicMaterial({ color: 0xffc46b, map: TEX.glow, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending, depthWrite: false }),
+  ring: new THREE.MeshBasicMaterial({ color: 0xffc857, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+  hit: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
+};
+function box(parent, w, h, d, mat, x, y, z, opt = {}) {
+  const m = new THREE.Mesh(G.box, mat);
+  m.scale.set(w, h, d); m.position.set(x, y, z);
+  if (opt.ry) m.rotation.y = opt.ry;
+  if (opt.rx) m.rotation.x = opt.rx;
+  m.castShadow = !!opt.cast; m.receiveShadow = !!opt.recv;
+  parent.add(m); return m;
+}
+
+
+/* ---------- 精細模型工具：零件合併成單一帶頂點色的幾何體（每個模型只需 1～3 個 draw call） ---------- */
+const _pm = new THREE.Matrix4(), _pq = new THREE.Quaternion(), _pe = new THREE.Euler(), _pp = new THREE.Vector3(), _ps = new THREE.Vector3(), _pc = new THREE.Color();
+/** 零件：幾何 + 顏色（hex、[r,g,b] 或依頂點位置決定的函式）+ 位移 / 旋轉 / 縮放 */
+function part(geo, color, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) {
+  const g = geo.index ? geo.toNonIndexed() : geo.clone();
+  for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+  g.applyMatrix4(_pm.compose(_pp.set(x, y, z), _pq.setFromEuler(_pe.set(rx, ry, rz)), _ps.set(sx, sy, sz)));
+  const pos = g.attributes.position, n = pos.count, c = new Float32Array(n*3);
+  for (let i = 0; i < n; i++) {
+    const v = typeof color === 'function' ? color(pos.getX(i), pos.getY(i), pos.getZ(i)) : color;
+    if (Array.isArray(v)) _pc.setRGB(v[0], v[1], v[2]); else _pc.setHex(v);
+    c[i*3] = _pc.r; c[i*3 + 1] = _pc.g; c[i*3 + 2] = _pc.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3));
+  return g;
+}
+function mergeParts(parts) {
+  let n = 0; for (const g of parts) n += g.attributes.position.count;
+  const P = new Float32Array(n*3), N = new Float32Array(n*3), C = new Float32Array(n*3); let o = 0;
+  for (const g of parts) { P.set(g.attributes.position.array, o*3); N.set(g.attributes.normal.array, o*3); C.set(g.attributes.color.array, o*3); o += g.attributes.position.count; g.dispose(); }
+  const m = new THREE.BufferGeometry();
+  m.setAttribute('position', new THREE.BufferAttribute(P, 3)); m.setAttribute('normal', new THREE.BufferAttribute(N, 3)); m.setAttribute('color', new THREE.BufferAttribute(C, 3));
+  m.computeBoundingSphere(); return m;
+}
+/** 已合併的模型擺到世界座標（靜態車輛再合併成一個網格） */
+const placed = (geo, x, y, z, ry = 0) => geo.clone().applyMatrix4(_pm.compose(_pp.set(x, y, z), _pq.setFromEuler(_pe.set(0, ry, 0)), _ps.set(1, 1, 1)));
+M.vc = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.15 });                   // 機身：平滑著色
+M.vcFlat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.1, flatShading: true }); // 車輛：硬邊
+M.vcSpecial = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.2, emissive: 0x3a0c24, emissiveIntensity: 1 });
+M.vlights = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });                                  // 車燈（可 >1 觸發泛光）
+const WHEEL = new THREE.CylinderGeometry(1, 1, 1, 12).rotateZ(Math.PI/2);                                          // 軸向 x
+
+/** 飛機共用外形：車床旋轉機身、後掠擠出機翼、尾翼、發動機短艙 */
+const PLANE_SHAPES = (() => {
+  const lathe = (pts, seg) => new THREE.LatheGeometry(pts.map(([r, h]) => new THREE.Vector2(r, h)), seg).rotateX(Math.PI/2);
+  const flat = (pts, depth) => {                    // 平面外形 (x, z) → 厚度 depth 的薄板（y 方向）
+    const sh = new THREE.Shape(); sh.moveTo(pts[0][0], -pts[0][1]); for (const [x, z] of pts.slice(1)) sh.lineTo(x, -z);
+    return new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: false }).rotateX(-Math.PI/2);
+  };
+  const fin = (() => { const sh = new THREE.Shape(), q = [[-3.3, 0], [-4.95, 0], [-5.45, 2.05], [-4.8, 2.05]];
+    sh.moveTo(...q[0]); for (const v of q.slice(1)) sh.lineTo(...v);
+    return new THREE.ExtrudeGeometry(sh, { depth: 0.13, bevelEnabled: false }).rotateY(-Math.PI/2).translate(0.065, 0, 0); })();
+  return {
+    fus: lathe([[0, -5.35], [0.17, -5.28], [0.32, -4.85], [0.47, -3.9], [0.58, -2.9], [0.62, -2.1], [0.62, 2.55], [0.6, 3.15], [0.53, 3.7], [0.4, 4.2], [0.22, 4.6], [0, 4.78]], 18),
+    wingR: flat([[0.3, 1.05], [4.95, -1.3], [4.95, -1.95], [0.3, -1.35]], 0.12),
+    wingL: flat([[-0.3, 1.05], [-4.95, -1.3], [-4.95, -1.95], [-0.3, -1.35]], 0.12),
+    stabR: flat([[0.15, -3.85], [2.15, -4.75], [2.15, -5.1], [0.15, -4.95]], 0.08),
+    stabL: flat([[-0.15, -3.85], [-2.15, -4.75], [-2.15, -5.1], [-0.15, -4.95]], 0.08),
+    fin,
+    nac: lathe([[0.27, -0.75], [0.31, -0.45], [0.33, 0.15], [0.32, 0.55], [0.3, 0.72]], 14),
+    cone: lathe([[0.001, -0.95], [0.18, -0.72], [0.22, -0.6]], 10),
+    disc: new THREE.CircleGeometry(0.29, 14),
+  };
+})();
+const GEAR_GEO = mergeParts([                       // 起落架（地面時顯示）
+  part(G.box, 0x8d95a3, 0, 0.42, 3.35, 0, 0, 0, 0.08, 0.5, 0.08), part(WHEEL, 0x16181d, 0, 0.17, 3.35, 0, 0, 0, 0.14, 0.17, 0.17),
+  ...[1, -1].flatMap(sd => [part(G.box, 0x8d95a3, sd*0.78, 0.55, -0.45, 0, 0, 0, 0.09, 0.75, 0.09),
+    part(WHEEL, 0x16181d, sd*0.67, 0.2, -0.45, 0, 0, 0, 0.16, 0.2, 0.2), part(WHEEL, 0x16181d, sd*0.89, 0.2, -0.45, 0, 0, 0, 0.16, 0.2, 0.2)]),
+]);
+
+M.carMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.4, flatShading: true });   // 私家車／的士（instanceColor 上色）
+M.led = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });                                             // 航廈屋簷 LED 燈帶
+M.glass = std(0x9fd3e6, 0.08, 0.3, { transparent: true, opacity: 0.35, depthWrite: false });
+M.green1 = lam(0x3f8f4a); M.green2 = lam(0x2c7340);
+/** 私家車（車身白色，由 instanceColor 上漆）、車燈、的士頂燈 */
+const CAR_GEO = mergeParts([
+  part(G.box, 0xffffff, 0, 0.36, 0, 0, 0, 0, 0.9, 0.34, 2.0),
+  part(G.box, 0x1d2633, 0, 0.66, -0.12, 0, 0, 0, 0.82, 0.3, 1.05),
+  part(G.box, 0xffffff, 0, 0.83, -0.15, 0, 0, 0, 0.78, 0.05, 0.86),
+  part(G.box, 0x2a2f38, 0, 0.24, 0, 0, 0, 0, 0.92, 0.1, 2.02),
+  ...[1, -1].flatMap(sd => [0.62, -0.62].map(z => part(WHEEL, 0x111317, sd*0.42, 0.17, z, 0, 0, 0, 0.12, 0.17, 0.17))),
+]);
+const CAR_LIGHTS = mergeParts([
+  part(G.box, [2.6, 2.6, 2.2], 0.3, 0.42, 1.01, 0, 0, 0, 0.18, 0.08, 0.02), part(G.box, [2.6, 2.6, 2.2], -0.3, 0.42, 1.01, 0, 0, 0, 0.18, 0.08, 0.02),
+  part(G.box, [2.4, 0.12, 0.12], 0.32, 0.44, -1.01, 0, 0, 0, 0.16, 0.08, 0.02), part(G.box, [2.4, 0.12, 0.12], -0.32, 0.44, -1.01, 0, 0, 0, 0.16, 0.08, 0.02),
+]);
+const TAXI_SIGN = mergeParts([part(G.box, [2.4, 2.1, 1.2], 0, 0.93, -0.15, 0, 0, 0, 0.42, 0.13, 0.2)]);
+/** 輕軌列車：側面輪廓擠出（流線車頭）、塗裝帶、裙板、擋風玻璃、車間連接 */
+const SKYTRAIN = (() => {
+  const car = sd => {                                // sd = +1 車頭在 +x，-1 在 -x
+    const q = [[-1.95, 0.1], [1.45, 0.1], [1.95, 0.5], [1.95, 0.95], [1.55, 1.45], [-1.95, 1.45]].map(([x, y]) => [x*sd, y]);
+    const sh = new THREE.Shape(); sh.moveTo(...q[0]); for (const v of q.slice(1)) sh.lineTo(...v);
+    return new THREE.ExtrudeGeometry(sh, { depth: 1.5, bevelEnabled: false }).translate(0, 0, -0.75);
+  };
+  const body = mergeParts([
+    part(car(1), 0xf2f5fa, 2.1, 0, 0), part(car(-1), 0xf2f5fa, -2.1, 0, 0),
+    part(G.box, 0x2a9d8f, 1.85, 0.4, 0, 0, 0, 0, 3.2, 0.14, 1.52), part(G.box, 0x2a9d8f, -1.85, 0.4, 0, 0, 0, 0, 3.2, 0.14, 1.52),
+    part(G.box, 0x2a2f38, 0, 0.05, 0, 0, 0, 0, 7.6, 0.16, 1.2),
+    part(G.box, 0x1d2633, 0, 0.78, 0, 0, 0, 0, 0.4, 1.2, 1.3),
+    part(G.box, 0x1d2633, 3.85, 1.12, 0, 0, 0, 0.9, 0.5, 0.05, 1.3), part(G.box, 0x1d2633, -3.85, 1.12, 0, 0, 0, -0.9, 0.5, 0.05, 1.3),
+  ]);
+  const win = mergeParts([part(G.box, 0xffffff, 1.75, 0.95, 0, 0, 0, 0, 2.7, 0.42, 1.52), part(G.box, 0xffffff, -1.75, 0.95, 0, 0, 0, 0, 2.7, 0.42, 1.52)]);
+  const lights = mergeParts([...[1, -1].flatMap(sd => [0.45, -0.45].map(z => part(G.box, [2.6, 2.6, 2.2], sd*4.06, 0.62, z, 0, 0, 0, 0.03, 0.12, 0.2)))]);
+  return { body, win, lights };
+})();
+
+/** 地勤車輛（車頭朝 +z）：機身、駕駛室、玻璃、車輪、警示燈 */
+const VEH_GEO = (() => {
+  const W = (x, z, r = 0.2, w = 0.16) => part(WHEEL, 0x15171c, x, r, z, 0, 0, 0, w, r, r);
+  const glass = 0x223047, chassis = 0x2a2f3a;
+  const truck = (col, extra) => mergeParts([
+    part(G.box, chassis, 0, 0.36, 0, 0, 0, 0, 1.05, 0.22, 2.4),
+    part(G.box, col, 0, 0.82, 0.72, 0, 0, 0, 1.05, 0.72, 0.82),
+    part(G.box, glass, 0, 0.98, 1.135, 0, 0, 0, 0.92, 0.32, 0.03),
+    part(G.box, glass, 0, 1.0, 0.75, 0, 0, 0, 1.07, 0.26, 0.55),
+    part(G.box, 0xffa62b, 0, 1.24, 0.72, 0, 0, 0, 0.2, 0.1, 0.2),
+    ...extra, W(0.5, 0.78), W(-0.5, 0.78), W(0.5, -0.72), W(-0.5, -0.72),
+  ]);
+  const tank = new THREE.CylinderGeometry(0.42, 0.42, 1.45, 14).rotateX(Math.PI/2);
+  const cart = (cz, k) => [
+    part(G.box, 0x3a404c, 0, 0.3, cz, 0, 0, 0, 0.85, 0.1, 1.25),
+    part(G.box, [0x5b7db1, 0xc0563d][k], -0.15, 0.55, cz + 0.22, 0, 0, 0, 0.45, 0.38, 0.5),
+    part(G.box, [0xd9c27a, 0x4f8a5b][k], 0.2, 0.5, cz - 0.25, 0, 0, 0, 0.4, 0.3, 0.55),
+    part(G.box, 0x9aa3b2, 0, 0.95, cz, 0, 0, 0, 0.9, 0.05, 1.3),
+    part(G.box, 0x9aa3b2, 0.41, 0.63, cz + 0.6, 0, 0, 0, 0.04, 0.62, 0.04), part(G.box, 0x9aa3b2, -0.41, 0.63, cz - 0.6, 0, 0, 0, 0.04, 0.62, 0.04),
+    W(0.38, cz + 0.42, 0.13, 0.1), W(-0.38, cz + 0.42, 0.13, 0.1), W(0.38, cz - 0.42, 0.13, 0.1), W(-0.38, cz - 0.42, 0.13, 0.1),
+  ];
+  return {
+    catering: truck(0xf1f3f7, [part(G.box, 0xf1f3f7, 0, 1.05, -0.45, 0, 0, 0, 1.08, 1.15, 1.45), part(G.box, 0x2f6fe4, 0, 1.05, -0.45, 0, 0, 0, 1.1, 0.16, 1.47)]),
+    fuel: truck(0xf2c230, [part(tank, 0xe9edf3, 0, 0.9, -0.45), part(G.box, 0xf2c230, 0, 0.58, -0.45, 0, 0, 0, 1.0, 0.18, 1.5), part(G.box, 0xd23b3b, 0, 0.9, -1.2, 0, 0, 0, 0.5, 0.5, 0.04)]),
+    carts: mergeParts([
+      part(G.box, 0xf2c230, 0, 0.42, 1.6, 0, 0, 0, 0.8, 0.45, 0.95), part(G.box, chassis, 0, 0.78, 1.45, 0, 0, 0, 0.55, 0.3, 0.4),
+      W(0.38, 1.88, 0.16, 0.12), W(-0.38, 1.88, 0.16, 0.12), W(0.38, 1.32, 0.16, 0.12), W(-0.38, 1.32, 0.16, 0.12),
+      ...cart(0.2, 0), ...cart(-1.35, 1),
+    ]),
+    stairs: mergeParts([
+      part(G.box, chassis, 0, 0.36, 0, 0, 0, 0, 1.05, 0.22, 2.8), part(G.box, 0xf1f3f7, 0, 0.75, 1.0, 0, 0, 0, 1.05, 0.6, 0.7),
+      part(G.box, glass, 0, 0.9, 1.36, 0, 0, 0, 0.9, 0.28, 0.03),
+      part(G.box, 0xc9cfd8, 0, 1.25, -0.35, -0.5, 0, 0, 0.8, 0.1, 2.5),
+      part(G.box, 0xf2c230, 0.42, 1.55, -0.35, -0.5, 0, 0, 0.05, 0.05, 2.5), part(G.box, 0xf2c230, -0.42, 1.55, -0.35, -0.5, 0, 0, 0.05, 0.05, 2.5),
+      part(G.box, 0xc9cfd8, 0, 1.85, -1.55, 0, 0, 0, 0.9, 0.08, 0.6),
+      W(0.5, 0.95), W(-0.5, 0.95), W(0.5, -0.95), W(-0.5, -0.95),
+    ]),
+    lights: mergeParts([                            // 頭燈白、尾燈紅
+      part(G.box, [2.6, 2.6, 2.2], 0.34, 0.55, 1.21, 0, 0, 0, 0.2, 0.1, 0.03), part(G.box, [2.6, 2.6, 2.2], -0.34, 0.55, 1.21, 0, 0, 0, 0.2, 0.1, 0.03),
+      part(G.box, [2.4, 0.15, 0.15], 0.4, 0.5, -1.21, 0, 0, 0, 0.16, 0.1, 0.03), part(G.box, [2.4, 0.15, 0.15], -0.4, 0.5, -1.21, 0, 0, 0, 0.16, 0.1, 0.03),
+    ]),
+  };
+})();
+
+/* ---------- world ---------- */
+const world = {};
+function buildWorld() {
+  const hemi = new THREE.HemisphereLight(0x4a6bb0, 0x0a0f1c, 1.4);
+  const sun = new THREE.DirectionalLight(0x9db4ff, 1.6);
+  sun.position.set(-60, 110, 70); sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left:-165, right:165, top:120, bottom:-120, near:10, far:400 });
+  sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.05;
+  scene.add(hemi, sun);
+  Object.assign(world, { hemi, sun, masts: [], pools: [], cones: [] });
+
+  const st = new THREE.Group(); scene.add(st);
+  // ground / water
+  // 微縮模型底座：草地、沙岸、海面、土層
+  box(st, 276, 1, 170, M.grass, 6, -0.5, -15, { recv:true });
+  box(st, 276, 0.5, 1.6, M.sand, 6, -0.28, 70.6, { recv:true });
+  box(st, 276, 0.7, 19.4, M.water, 6, -0.75, 80.3, { recv:true });
+  box(st, 276, 6, 190, M.soil, 6, -4.05, -5);
+  // 兩條平行跑道（02C 起飛／02L 降落）+ 滑行道 + 機坪
+  const RWYS = [[L.RWY_Z, L.RWY_X0, L.RWY_X1], [L.RWY2_Z, L.RWY2_X0, L.RWY2_X1], [L.RWY3_Z, L.RWY3_X0, L.RWY3_X1]];
+  for (const [z, x0, x1] of RWYS) box(st, x1 - x0, 0.1, L.RWY_W, M.asphalt, (x0 + x1)/2, 0.05, z, { recv:true });
+  const twx0 = L.WEST_X - 2.75, twx1 = L.EXIT2_X + 2.75, cz0 = L.RWY2_Z + L.RWY_W/2, cz1 = L.TWY_Z + 2.75;
+  box(st, twx1 - twx0, 0.08, 5.5, M.taxi, (twx0 + twx1)/2, 0.04, L.TWY_Z, { recv:true });
+  const ox0 = L.HOLDS[0].x - 2.75, rwE = L.RWY_Z - L.RWY_W/2;
+  box(st, L.OUT_X1 - ox0, 0.08, 5.5, M.taxi, (ox0 + L.OUT_X1)/2, 0.04, L.OUT_Z, { recv:true });       // 外側滑行道（離場）
+  for (const [i, h] of L.HOLDS.entries()) {                                                          // 等待點入口
+    const z0 = (i === 0 ? L.TWY_Z : L.OUT_Z) - 2.75;
+    box(st, 5.5, 0.08, rwE - z0, M.taxi, h.x, 0.04, (z0 + rwE)/2, { recv:true });
+  }
+  box(st, 5.5, 0.08, rwE - L.TWY_Z, M.taxi, L.EXIT_X, 0.04, (rwE + L.TWY_Z)/2, { recv:true });       // 02C 快速脫離道（裝飾）
+  const LK = [];                                                                                      // 斜向連接道
+  for (const cx of L.LINKS) {
+    const dx = -16, dz = L.OUT_Z - L.TWY_Z, len = Math.hypot(dx, dz), ry = Math.atan2(-dz, dx), cz = (L.TWY_Z + L.OUT_Z)/2;
+    box(st, len + 3, 0.08, 5.5, M.taxi, cx, 0.045, cz, { ry, recv:true });
+    LK.push([cx, cz, len, ry]);
+  }
+  box(st, 5.5, 0.08, cz1 - cz0, M.taxi, L.EXIT2_X, 0.04, (cz0 + cz1)/2, { recv:true });   // 02L 脫離道 → 航廈前滑行道
+  box(st, 5.5, 0.08, cz1 - cz0, M.taxi, L.WEST_X, 0.04, (cz0 + cz1)/2, { recv:true });     // 02L 南端連接道
+  const rz0 = L.RWY_Z + L.RWY_W/2, rz1 = L.RWY3_Z - L.RWY_W/2;                                // 02C ↔ 02R 連接道
+  for (const x of [L.WEST_X, 40, L.EXIT2_X]) box(st, 5.5, 0.08, rz1 - rz0, M.taxi, x, 0.04, (rz0 + rz1)/2, { recv:true });
+  box(st, 196, 0.06, 37, M.apron, -2, 0.03, -12, { recv:true });
+  box(st, twx1 - twx0, 0.08, 5.5, M.taxi, (twx0 + twx1)/2, 0.04, L.PAR_Z, { recv:true });     // 02L 平行滑行道
+  box(st, twx1 - twx0 - 6, 0.02, 0.22, M.yellow, (twx0 + twx1)/2, 0.09, L.PAR_Z);
+  const RAMPS = [];
+  for (const e of EXITS) if (e.fast) {                                                         // 快速脫離道
+    const dx = 22, dz = L.PAR_Z - L.RWY2_Z, len = Math.hypot(dx, dz), ry = Math.atan2(-dz, dx);
+    box(st, len + 4, 0.085, 5.5, M.taxi, e.xs + dx/2, 0.045, L.RWY2_Z + dz/2, { ry, recv:true });
+    box(st, len, 0.02, 0.22, M.yellow, e.xs + dx/2, 0.1, L.RWY2_Z + dz/2, { ry });
+    RAMPS.push(e);
+  }
+  // markings
+  box(st, twx1 - twx0 - 6, 0.02, 0.22, M.yellow, (twx0 + twx1)/2 - 3, 0.09, L.TWY_Z);
+  box(st, L.OUT_X1 - ox0 - 6, 0.02, 0.22, M.yellow, (ox0 + L.OUT_X1)/2, 0.09, L.OUT_Z);
+  for (const h of L.HOLDS) {
+    box(st, 0.22, 0.02, rwE - L.OUT_Z - 2, M.yellow, h.x, 0.09, (rwE + L.OUT_Z)/2 - 1);
+    box(st, 5.5, 0.02, 0.4, M.yellow, h.x, 0.09, L.HOLD_Z + 2.3);                                    // hold-short bar
+  }
+  for (const [cx, cz, len, ry] of LK) box(st, len, 0.02, 0.22, M.yellow, cx, 0.095, cz, { ry });
+  box(st, 0.22, 0.02, rwE - L.TWY_Z - 4, M.yellow, L.EXIT_X, 0.09, (rwE + L.TWY_Z)/2);
+  box(st, 0.22, 0.02, cz1 - cz0 - 6, M.yellow, L.EXIT2_X, 0.09, (cz0 + cz1)/2 - 3);
+  box(st, 0.22, 0.02, cz1 - cz0 - 6, M.yellow, L.WEST_X, 0.09, (cz0 + cz1)/2 - 3);
+  for (const s of L.STANDS) {                                                  // 機位導入線 + 停止線
+    const z0 = s.z - 3, z1 = L.TWY_Z - 2.8;
+    box(st, 0.22, 0.02, z1 - z0, M.yellow, s.x, 0.07, (z0 + z1)/2);
+    box(st, 3, 0.02, 0.3, M.yellow, s.x, 0.07, s.z - 4.8);
+  }
+  const DS = [];
+  for (const [z, x0, x1] of RWYS) {
+    for (let x = x0 + 20; x <= x1 - 20; x += 8) DS.push([x, z, 4, 0.35]);
+    for (const ex of [x0 + 5, x1 - 5]) for (let k = 0; k < 8; k++) DS.push([ex, z - 3.85 + k*1.1, 5, 0.5]);
+  }
+  const dash = new THREE.InstancedMesh(G.box, M.white, DS.length), o = new THREE.Object3D();
+  DS.forEach((d, i) => { o.position.set(d[0], 0.11, d[1]); o.scale.set(d[2], 0.02, d[3]); o.updateMatrix(); dash.setMatrixAt(i, o.matrix); });
+  st.add(dash);
+
+  // lights: runway edge / threshold / approach / taxiway (instanced, 1 draw call)
+  const pts = [];
+  for (const [z, x0, x1] of RWYS) {
+    for (let x = x0; x <= x1; x += 7) for (const s of [-1, 1]) pts.push([x, z + s*(L.RWY_W/2 + 0.6), 0xffe9a8]);
+    for (let k = 0; k < 7; k++) { pts.push([x0 - 1, z - 4.5 + k*1.5, 0x3dff8a]); pts.push([x1 + 1, z - 4.5 + k*1.5, 0xff4040]); }
+    for (let k = 1; k <= 2; k++) pts.push([x0 - 5*k, z, 0xffffff]);
+  }
+  for (let x = L.WEST_X + 4; x <= L.EXIT2_X - 5; x += 8) for (const s of [-1, 1]) pts.push([x, L.TWY_Z + s*3.3, 0x4f8dff]);
+  for (let x = L.HOLDS[0].x + 4; x <= L.OUT_X1 - 3; x += 8) pts.push([x, L.OUT_Z + 3.3, 0x4f8dff]);
+  for (const h of L.HOLDS) for (const s of [-1, 1]) pts.push([h.x + s*3.3, L.HOLD_Z + 2.3, 0xffc857]);   // 等待點黃燈
+  for (const cx of [L.WEST_X, L.EXIT2_X]) for (let z = cz0 + 4; z <= L.TWY_Z - 5; z += 8) for (const s of [-1, 1]) pts.push([cx + s*3.3, z, 0x4f8dff]);
+  for (let x = L.WEST_X + 4; x <= L.EXIT2_X - 5; x += 8) for (const s of [-1, 1]) pts.push([x, L.PAR_Z + s*3.3, 0x4f8dff]);
+  for (const e of RAMPS) for (let k = 0; k <= 5; k++) pts.push([e.xs + 22*k/5, L.RWY2_Z + (L.PAR_Z - L.RWY2_Z)*k/5, 0x3dff8a]);   // 脫離道綠色中線燈
+  const lights = new THREE.InstancedMesh(G.dot, M.lights, pts.length), col = new THREE.Color();
+  pts.forEach((p, i) => { o.position.set(p[0], 0.3, p[1]); o.scale.setScalar(1); o.updateMatrix(); lights.setMatrixAt(i, o.matrix); lights.setColorAt(i, col.setHex(p[2])); });
+  st.add(lights);
+
+  // ---------- 三座航廈（造型各異，全部用方塊組合） ----------
+  const W = [], FIN = [], FIN4 = [], SKY = [], LED = [];            // 窗、立面柱、天窗：各自合成一個 InstancedMesh
+  const winRow = (x0, x1, step, y, z, w, h) => { for (let x = x0; x <= x1 + 1e-6; x += step) W.push([x, y, z, w, h]); };
+  const [T1, T2, T3, T4] = L.TERMS;
+  { // T1：較舊的混凝土航廈，立面密排直條，屋頂有機房
+    const f = T1.z + T1.d/2, x0 = T1.x - T1.w/2 + 1.5, x1 = T1.x + T1.w/2 - 1.5;
+    box(st, T1.w, T1.h, T1.d, M.t1, T1.x, T1.h/2, T1.z, { cast:true, recv:true });
+    box(st, T1.w + 2, 0.5, T1.d + 2.4, M.roof, T1.x, T1.h + 0.25, T1.z + 0.4, { cast:true });
+    box(st, 12, 2, 5, M.t1, T1.x - 6, T1.h + 1.4, T1.z - 1.5, { cast:true });
+    box(st, 6, 1.4, 4, M.dark, T1.x + 9, T1.h + 1.1, T1.z - 2);
+    for (let x = x0; x <= x1; x += 2) FIN.push([x, T1.h/2, f + 0.25, 0.45, T1.h, 0.5]);
+    winRow(x0 + 1, x1 - 1, 2, 1.5, f + 0.06, 1.4, 1.2); winRow(x0 + 1, x1 - 1, 2, 3.4, f + 0.06, 1.4, 1.4);
+  }
+  { // T2：橫向玻璃帶與深出簷
+    const f = T2.z + T2.d/2;
+    box(st, T2.w, T2.h, T2.d, M.t2, T2.x, T2.h/2, T2.z, { cast:true, recv:true });
+    box(st, T2.w + 4, 0.55, T2.d + 4, M.roof, T2.x, T2.h + 0.28, T2.z + 1, { cast:true });
+    box(st, T2.w - 10, 1.6, T2.d - 3, M.t2, T2.x, T2.h + 1.35, T2.z - 1, { cast:true });
+    box(st, T2.w - 12, 0.2, 0.9, M.window, T2.x, T2.h + 2.25, T2.z - 1);
+    winRow(T2.x - T2.w/2 + 1.6, T2.x + T2.w/2 - 1.6, 2.4, 3.0, f + 0.06, 2.2, 3.6);
+    for (let x = T2.x - T2.w/2 + 2.8; x <= T2.x + T2.w/2 - 2.8; x += 4.8) FIN.push([x, 3.0, f + 0.2, 0.25, 4.2, 0.3]);
+  }
+  { // T3：高大玻璃盒、薄而寬的屋頂與天窗陣列、前方細柱廊
+    const f = T3.z + T3.d/2;
+    box(st, T3.w, T3.h, T3.d, M.t3, T3.x, T3.h/2, T3.z, { cast:true, recv:true });
+    box(st, T3.w + 6, 0.45, T3.d + 5, M.roof, T3.x, T3.h + 0.23, T3.z + 1.5, { cast:true });
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 9; c++) SKY.push([T3.x - 20 + c*5, T3.h + 0.5, T3.z - 3.5 + r*3.5, 3.6, 0.12, 2.2]);
+    winRow(T3.x - T3.w/2 + 1.3, T3.x + T3.w/2 - 1.3, 2.3, 2.0, f + 0.06, 2.1, 2.9);
+    winRow(T3.x - T3.w/2 + 1.3, T3.x + T3.w/2 - 1.3, 2.3, 5.6, f + 0.06, 2.1, 2.9);
+  }
+  { // T3 長廊（pier）伸向機坪，經兩條連通廊接回主樓
+    const P = T3.pier, f = P.z + P.d/2, back = P.z - P.d/2, tf = T3.z + T3.d/2;
+    box(st, P.w, P.h, P.d, M.t3, P.x, P.h/2, P.z, { cast:true, recv:true });
+    box(st, P.w + 2, 0.4, P.d + 2.6, M.roof, P.x, P.h + 0.2, P.z + 0.5, { cast:true });
+    winRow(P.x - P.w/2 + 1.3, P.x + P.w/2 - 1.3, 2.3, 2.4, f + 0.06, 2.1, 2.8);
+    for (const x of [P.x + 9, P.x - 13]) {
+      box(st, 5, 3.6, back - tf, M.t3, x, 1.8, (back + tf)/2, { cast:true });
+      box(st, 5.6, 0.3, back - tf, M.roof, x, 3.75, (back + tf)/2);
+    }
+  }
+  { // T4：獨立的新航廈，大片玻璃立面、起伏的分段屋頂、暖色立面鰭片
+    const f = T4.z + T4.d/2, n = 6, sw = T4.w/n;
+    box(st, T4.w, T4.h, T4.d, M.t4, T4.x, T4.h/2, T4.z, { cast:true, recv:true });
+    for (let k = 0; k < n; k++) box(st, sw + 0.15, 0.4, T4.d + 4, M.roof, T4.x - T4.w/2 + sw/2 + k*sw, T4.h + 0.35 + Math.sin(k*1.2)*0.4, T4.z + 1, { cast:true });
+    winRow(T4.x - T4.w/2 + 1.4, T4.x + T4.w/2 - 1.4, 2.2, T4.h/2 - 0.2, f + 0.06, 2.0, T4.h - 1.8);
+    for (let x = T4.x - T4.w/2 + 2.5; x <= T4.x + T4.w/2 - 2.5; x += 3.3) FIN4.push([x, T4.h/2, f + 0.3, 0.3, T4.h - 0.6, 0.5]);
+  }
+  { // 航廈外觀加強：陸側玻璃幕牆、屋簷 LED 燈帶、落客區雨棚與人行道、的士站、T3 綠牆
+    for (const t of [T1, T2, T3, T4]) {
+      const back = t.z - t.d/2, front = t.z + t.d/2, x0 = t.x - t.w/2 + 1.4, x1 = t.x + t.w/2 - 1.4;
+      if (t !== T3) { winRow(x0, x1, 2.2, t.h*0.36, back - 0.06, 1.9, t.h*0.4); winRow(x0, x1, 2.2, t.h*0.78, back - 0.06, 1.9, t.h*0.22); }
+      box(st, t.w + 0.3, 0.4, 0.3, M.dark, t.x, t.h - 0.2, front + 0.12);                       // 屋簷飾帶
+      box(st, t.w + 0.3, 0.4, 0.3, M.dark, t.x, t.h - 0.2, back - 0.12);
+      LED.push([t.x, t.h - 0.45, front + 0.3, t.w, 0.08, 0.06], [t.x, t.h - 0.45, back - 0.3, t.w, 0.08, 0.06]);
+      box(st, t.w + 0.6, 0.35, t.d + 0.6, M.concrete, t.x, 0.17, t.z, { recv:true });         // 基座
+    }
+    { const back = T3.z - T3.d/2;                                                                // T3 陸側綠牆
+      for (let k = 0; k < 8; k++) box(st, 4.6, T3.h - 1.4, 0.4, k % 2 ? M.green1 : M.green2, T3.x - 17.5 + k*5, T3.h/2 + 0.1, back - 0.22); }
+    const canopy = (t, depth, rank) => {                                                         // 落客區雨棚（向陸側懸挑）
+      const back = t.z - t.d/2, w = t.w - 3, n = Math.max(2, Math.round(w/7));
+      box(st, w, 0.22, depth, M.roof, t.x, 3.5, back - depth/2, { cast:true });
+      LED.push([t.x, 3.36, back - depth + 0.05, w, 0.06, 0.06]);
+      for (let k = 0; k <= n; k++) box(st, 0.22, 3.4, 0.22, M.dark, t.x - w/2 + 0.4 + k*(w - 0.8)/n, 1.7, back - 0.55);
+      box(st, w, 0.16, 1.2, M.concrete, t.x, 0.08, back - 0.6, { recv:true });                 // 人行道
+      if (rank) box(st, rank[1] - rank[0], 0.05, 1.4, M.road, (rank[0] + rank[1])/2, 0.03, rank[2], { recv:true });   // 的士灣
+    };
+    canopy(T1, 3.2, [62, 78, -41.15]); canopy(T2, 2.6, [21, 33, -28.7]); canopy(T4, 3.0, null);
+  }
+  // 航廈之間的高架連通橋（車輛可在橋下通過）
+  const bridge = (x0, z0, x1, z1) => {
+    const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz), ry = Math.atan2(-dz, dx), cx = (x0 + x1)/2, cz = (z0 + z1)/2;
+    box(st, len, 2.2, 3.6, M.t2, cx, 4.3, cz, { ry, cast:true });
+    box(st, len + 0.4, 0.3, 4.2, M.roof, cx, 5.55, cz, { ry });
+    box(st, len - 1, 0.6, 3.7, M.window, cx, 4.5, cz, { ry });
+    for (const k of [0.3, 0.7]) box(st, 0.7, 3.2, 0.7, M.dark, x0 + dx*k, 1.6, z0 + dz*k);
+  };
+  bridge(T1.x - T1.w/2 + 0.5, -30.5, T2.x + T2.w/2 - 0.5, -21);
+  bridge(T2.x - T2.w/2 + 0.5, -22, T3.pier.x + T3.pier.w/2 - 0.5, -28);
+  const inst = (list, mat, cast) => {
+    const m = new THREE.InstancedMesh(G.box, mat, list.length);
+    list.forEach((q, i) => { o.position.set(q[0], q[1], q[2]); o.scale.set(q[3], q[4], q[5]); o.updateMatrix(); m.setMatrixAt(i, o.matrix); });
+    m.castShadow = !!cast; st.add(m); return m;
+  };
+  inst(FIN, M.concrete, true);
+  inst(FIN4, M.fin4, true);
+  inst(LED, M.led, false);
+  inst(SKY, M.window, false);
+  const wN = W.length, win = inst(W.map(q => [q[0], q[1], q[2], q[3], q[4], 0.12]), M.windowInst, false);
+  // 每扇窗有自己的日／夜顏色（部分熄燈、冷暖不一）
+  const wr = mulberry32(99); world.win = win; world.winDay = []; world.winNight = [];
+  for (let i = 0; i < wN; i++) {
+    const u = wr(), v = 0.8 + wr()*0.5;
+    world.winNight.push(u < 0.14 ? new THREE.Color(0.05, 0.07, 0.13) : u < 0.3 ? new THREE.Color(0.8*v, 0.95*v, 1.15*v) : new THREE.Color(1.3*v, 0.95*v, 0.5*v));
+    const d = 0.85 + wr()*0.3; world.winDay.push(new THREE.Color(0.26*d, 0.42*d, 0.56*d));
+    win.setColorAt(i, world.winNight[i]);
+  }
+
+  // 航廈名牌（canvas 文字精靈，無外部字型檔）
+  const label = (big, small, x, y, z) => {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+    const g = c.getContext('2d');
+    g.fillStyle = 'rgba(8,16,34,.78)'; g.beginPath(); g.roundRect(8, 14, 240, 100, 22); g.fill();
+    g.strokeStyle = '#ffc857'; g.lineWidth = 4; g.stroke();
+    g.fillStyle = '#ffc857'; g.font = '800 58px "Segoe UI",system-ui,sans-serif'; g.textAlign = 'center'; g.fillText(big, 128, 72);
+    g.fillStyle = '#c9d6f2'; g.font = '600 22px "Segoe UI","Microsoft JhengHei",system-ui,sans-serif'; g.fillText(small, 128, 101);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthWrite: false, toneMapped: false }));
+    sp.position.set(x, y, z); sp.scale.set(13, 6.5, 1); sp.renderOrder = 3; st.add(sp); return sp;
+  };
+  for (const t of L.TERMS) { const g = L.STANDS.filter(s => s.term === t.id); label(t.id, `${t.name} · ${g[0].name}–${g[g.length-1].name}`, t.x, t.h + 7.5, t.z); }
+  const JX = 34, JZ = -45;
+  label('JEWEL', '星耀樟宜（示意）', JX, 12, JZ);
+  label('02L', '降落跑道', -96, 7, L.RWY2_Z - 9);
+  label('02C', '起飛跑道', -78, 7, L.RWY_Z + 9);
+  label('02R', '示意 · 未營運', -96, 7, L.RWY3_Z + 9);
+  { // 指北針：箭頭指向 +x（北）
+    const n = new THREE.Mesh(new THREE.ConeGeometry(2.4, 7, 3), M.yellow);
+    n.rotation.z = -Math.PI/2; n.position.set(-121, 0.6, -86 + 30); st.add(n);
+    box(st, 6, 0.3, 1.2, M.yellow, -126.5, 0.3, -56);
+    label("N", "北 · 箭頭方向", -124, 6, -56);
+  }
+
+  // 機場輕軌：高架軌道（T1 → T2 → T3）+ 兩節車廂
+  for (let i = 0; i < L.SKY.length - 1; i++) {
+    const [x0, z0] = L.SKY[i], [x1, z1] = L.SKY[i+1], dx = x1 - x0, dz = z1 - z0;
+    const len = Math.hypot(dx, dz), ux = dx/len, uz = dz/len, ry = Math.atan2(-dz, dx), cx = (x0 + x1)/2, cz = (z0 + z1)/2;
+    box(st, len + 1.6, 0.5, 1.6, M.rail, cx, L.SKY_Y - 0.6, cz, { ry, cast:true });
+    for (const sd of [1, -1]) box(st, len + 1.6, 0.35, 0.12, M.concrete, cx - uz*0.74*sd, L.SKY_Y - 0.2, cz + ux*0.74*sd, { ry });   // 軌道護欄
+  }
+  for (let u = 0; u <= SKY_PATH.len; u += 10) { const a = pathAt(SKY_PATH, u), ry = Math.atan2(-a.tz, a.tx);
+    box(st, 0.6, L.SKY_Y - 0.8, 0.6, M.rail, a.x, (L.SKY_Y - 0.8)/2, a.z); box(st, 0.8, 0.3, 1.9, M.rail, a.x, L.SKY_Y - 0.95, a.z, { ry }); }
+  for (const u of SKY_STOPS) {
+    const a = pathAt(SKY_PATH, u), ry = Math.atan2(-a.tz, a.tx);
+    box(st, 7, 0.3, 4, M.roof, a.x, L.SKY_Y + 2.1, a.z, { ry });
+    box(st, 7, 0.2, 1.2, M.dark, a.x - a.tz*1.4, L.SKY_Y - 0.25, a.z + a.tx*1.4, { ry });
+    box(st, 7, 1.7, 0.08, M.glass, a.x - a.tz*2.0, L.SKY_Y + 0.7, a.z + a.tx*2.0, { ry });         // 月台玻璃牆
+    box(st, 7.2, 0.08, 0.1, M.led, a.x - a.tz*1.95, L.SKY_Y + 1.95, a.z + a.tx*1.95, { ry });
+  }
+  const train = new THREE.Group(), trainBody = new THREE.Mesh(SKYTRAIN.body, M.vcFlat); trainBody.castShadow = true;
+  train.add(trainBody, new THREE.Mesh(SKYTRAIN.win, M.cabin), new THREE.Mesh(SKYTRAIN.lights, M.vlights));
+  train.position.set(L.SKY[0][0], L.SKY_Y - 0.35, L.SKY[0][1]); st.add(train); world.train = train;
+  // 登機橋（每個機位）+ 機位光池
+  for (const s of L.STANDS) {
+    if (s.remote) {                                         // 遠端機位：客梯車 + 地面標示
+      box(st, 6, 0.02, 0.3, M.white, s.x, 0.07, s.z - 7.2);
+      const pool = new THREE.Mesh(G.pool, M.pool); pool.position.set(s.x + 1, 0.1, s.z + 1); st.add(pool); world.pools.push(pool);
+      continue;
+    }
+    const zf = frontZ(termOf(s.term)), zc = s.z - 5.8, zm = (zf + zc)/2;
+    box(st, 1.3, 1.3, zc - zf, M.roof, s.x - 2.4, 2.5, zm, { cast:true });
+    box(st, 2.2, 1.5, 1.6, M.dark, s.x - 2.0, 2.5, s.z - 5.3, { cast:true });
+    box(st, 0.4, 2, 0.4, M.dark, s.x - 2.4, 1, s.z - 6.4);
+    box(st, 0.9, 0.5, 0.1, M.window, s.x - 3.07, 2.6, zm, { ry: Math.PI/2 });
+    const pool = new THREE.Mesh(G.pool, M.pool); pool.position.set(s.x + 1, 0.1, s.z + 1); st.add(pool); world.pools.push(pool);
+  }
+  // 機坪照明塔（每座航廈一支，控制 PointLight 數量）
+  for (const t of L.TERMS) {
+    const [mx, mz] = t.mast, [ax, az] = t.aim;
+    box(st, 0.35, 11, 0.35, M.dark, mx, 5.5, mz);
+    box(st, 2.4, 0.5, 1, M.window, mx, 11.2, mz + 0.4);
+    const pl = new THREE.PointLight(0xffb45e, 0, 75, 1.9); pl.position.set(mx, 10.5, mz + 3); st.add(pl); world.masts.push(pl);
+    const cone = new THREE.Mesh(G.cone, M.cone); cone.position.set(mx, 11, mz + 0.6);
+    cone.lookAt(ax, 0, az); cone.scale.set(9, 9, 17); st.add(cone); world.cones.push(cone);
+  }
+  // control tower
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(1.3, 1.9, 20, 8), M.concrete);
+  const TWX = 4, TWZ = -52;
+  shaft.position.set(TWX, 10, TWZ); shaft.castShadow = true; st.add(shaft);
+  const cab = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 2.3, 2.8, 8), M.dark); cab.position.set(TWX, 21.4, TWZ); cab.castShadow = true; st.add(cab);
+  const glass = new THREE.Mesh(new THREE.CylinderGeometry(3.45, 3.0, 1.2, 8), M.window); glass.position.set(TWX, 21.9, TWZ); st.add(glass);
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 3.6, 1, 8), M.roof); cap.position.set(TWX, 23.3, TWZ); st.add(cap);
+  box(st, 0.15, 3, 0.15, M.dark, TWX, 25.3, TWZ);
+  world.towerLamp = new THREE.Mesh(G.dot, M.beacon); world.towerLamp.position.set(TWX, 26.9, TWZ); world.towerLamp.scale.setScalar(1.6); st.add(world.towerLamp);
+  // Jewel-style dome + trees
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(7.5, 14, 6, 0, Math.PI*2, 0, Math.PI/2), M.dome);
+  dome.position.set(JX, 0, JZ); dome.scale.y = 0.66; st.add(dome);
+  const fall = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 1.1, 4.6, 10), M.fall);      // 室內瀑布示意
+  fall.position.set(JX, 2.4, JZ); st.add(fall);
+  const ocu = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 0.3, 12), M.roof); ocu.position.set(JX, 4.95, JZ); st.add(ocu);
+  const tr = mulberry32(7), trees = new THREE.InstancedMesh(G.tree, M.tree, 64);
+  for (let i = 0; i < 64; i++) {
+    const ang = tr()*Math.PI*2, far = i < 16;
+    let x = far ? JX + Math.cos(ang)*(8.6 + tr()*2.5) : -108 + tr()*216, z = far ? JZ + Math.sin(ang)*(8.6 + tr()*2.5) : -48 - tr()*12;
+    if (!far && Math.abs(x - JX) < 14) x += x < JX ? -14 : 14;
+    if (!far && x > -65 && x < -15) z = -58.4 - tr()*3;                     // 避開 T3 主樓
+    if (!far && Math.abs(x - TWX) < 5) x += 10;                             // 避開塔台
+    if (!far && (Math.abs(x - 10) < 3.5 || Math.abs(x - 19) < 4 || Math.abs(x + 84) < 3.5)) x += 9; // 避開巴士／車道
+    if (far) z = Math.max(z, -60.5);
+    const sc = 0.8 + tr()*0.7;
+    o.position.set(x, 1.5*sc, z); o.scale.setScalar(sc); o.updateMatrix(); trees.setMatrixAt(i, o.matrix);
+  }
+  trees.castShadow = true; st.add(trees); world.trees = trees;
+
+  // 地勤車輛：各機位靜態車輛全部合併成一個網格；移動車輛各自一組
+  const gse = [];
+  for (const s of L.STANDS) {                              // 機頭旁的配餐車、加油車／客梯車、行李拖車（不擋後推／滑入路徑）
+    gse.push(placed(VEH_GEO.catering, s.x + 3.3, 0, s.z - 4.6, 0.4));
+    gse.push(s.remote ? placed(VEH_GEO.stairs, s.x - 2.7, 0, s.z - 1.8, Math.PI) : placed(VEH_GEO.fuel, s.x - 3.4, 0, s.z - 2.5, -0.2));
+    gse.push(placed(VEH_GEO.carts, s.x + 3.6, 0, s.z - 0.6, Math.PI));
+  }
+  const gseMesh = new THREE.Mesh(mergeParts(gse), M.vcFlat); gseMesh.castShadow = true; gseMesh.receiveShadow = true; st.add(gseMesh);
+  world.vehicles = sim.vehicles.map((v, i) => {
+    const g = new THREE.Group(), body = new THREE.Mesh(i % 2 ? VEH_GEO.catering : VEH_GEO.fuel, M.vcFlat);
+    body.castShadow = true; g.add(body, new THREE.Mesh(VEH_GEO.lights, M.vlights));
+    g.position.set(v.x, 0, v.z); g.rotation.y = v.h; st.add(g); return g;
+  });
+  // T2 ⇄ T4 接駁巴士：陸側道路、兩端候車亭、巴士本體
+  for (let i = 0; i < L.CAR.length - 1; i++) {                       // 陸側車道（雙線，較寬）
+    const [x0, z0] = L.CAR[i], [x1, z1] = L.CAR[i+1];
+    box(st, Math.abs(x1 - x0) + 4.2, 0.065, Math.abs(z1 - z0) + 4.2, M.road, (x0 + x1)/2, 0.032, (z0 + z1)/2, { recv:true });
+  }
+  { const dash = [];                                                   // 車道分隔虛線
+    for (let u = 3; u < CL - 3; u += 4) { const a = pathAt(CAR_PATH, u); dash.push([a.x, 0.075, a.z, Math.abs(a.tx) > 0.5 ? 1.8 : 0.12, 0.02, Math.abs(a.tx) > 0.5 ? 0.12 : 1.8]); }
+    const dm = new THREE.InstancedMesh(G.box, M.white, dash.length);
+    dash.forEach((q, i) => { o.position.set(q[0], q[1], q[2]); o.scale.set(q[3], q[4], q[5]); o.updateMatrix(); dm.setMatrixAt(i, o.matrix); }); st.add(dm); }
+  { // 私家車與的士：一個 InstancedMesh（各自車漆）+ 車燈 + 的士頂燈
+    const N = CARS.length + TAXI_RANK.length, nTaxi = CARS.filter(c => c.taxi).length + TAXI_RANK.length;
+    const body = new THREE.InstancedMesh(CAR_GEO, M.carMat, N), lights = new THREE.InstancedMesh(CAR_LIGHTS, M.vlights, N), sign = new THREE.InstancedMesh(TAXI_SIGN, M.vlights, nTaxi);
+    body.castShadow = true; [body, lights, sign].forEach(m => { m.frustumCulled = false; st.add(m); });
+    const col = new THREE.Color();
+    CARS.forEach((c, i) => body.setColorAt(i, col.setHex(c.color)));
+    TAXI_RANK.forEach((t, k) => {
+      const i = CARS.length + k; body.setColorAt(i, col.setHex(t.color));
+      o.position.set(t.x, 0, t.z); o.rotation.set(0, -Math.PI/2, 0); o.scale.setScalar(1); o.updateMatrix();
+      body.setMatrixAt(i, o.matrix); lights.setMatrixAt(i, o.matrix); sign.setMatrixAt(nTaxi - TAXI_RANK.length + k, o.matrix);
+    });
+    o.rotation.set(0, 0, 0);
+    world.cars = { body, lights, sign };
+  }
+  for (let i = 0; i < L.BUS.length - 1; i++) {
+    const [x0, z0] = L.BUS[i], [x1, z1] = L.BUS[i+1];
+    box(st, Math.abs(x1 - x0) + 3.2, 0.06, Math.abs(z1 - z0) + 3.2, M.road, (x0 + x1)/2, 0.03, (z0 + z1)/2, { recv:true });
+  }
+  for (const [x, z, dz] of [[10, -31, -1], [-84, -34, 1]]) {      // 候車亭
+    box(st, 1.6, 0.18, 3.6, M.roof, x + 2.7, 2.3, z + dz*1.2);
+    box(st, 0.2, 2.3, 3.2, M.dark, x + 3.4, 1.15, z + dz*1.2);
+    box(st, 0.9, 0.35, 0.15, M.window, x + 2.7, 2.6, z + dz*1.2 - 1.75);
+  }
+  label('BUS', 'T2 ⇄ T4 接駁巴士', -84, 4.5, -50);
+  const bus = new THREE.Group();                                       // 接駁巴士：雙色車身、車窗（夜間亮燈）、車輪、頭尾燈、路線牌
+  const busBody = new THREE.Mesh(mergeParts([
+    part(G.box, 0x22262e, 0, 0.42, 0, 0, 0, 0, 1.82, 0.24, 5.42),
+    part(G.box, 0x2bb673, 0, 0.82, 0, 0, 0, 0, 1.8, 0.6, 5.4),
+    part(G.box, 0xf2f5f8, 0, 1.56, 0, 0, 0, 0, 1.8, 0.9, 5.4),
+    part(G.box, 0xd5dbe3, 0, 2.06, 0, 0, 0, 0, 1.66, 0.1, 5.2),
+    part(G.box, 0xbfc6d0, 0, 2.18, -0.9, 0, 0, 0, 1.0, 0.18, 1.5),
+    part(G.box, 0x1d2a3d, 0, 1.45, 2.71, 0, 0, 0, 1.62, 0.75, 0.03),
+    part(G.box, 0x1d2a3d, 0.905, 1.2, 1.9, 0, 0, 0, 0.02, 1.2, 0.8),
+    part(G.box, 0x2bb673, 0, 1.12, 0, 0, 0, 0, 1.83, 0.06, 5.43),
+    ...[1, -1].flatMap(sd => [1.75, -1.75].map(z => part(WHEEL, 0x15171c, sd*0.86, 0.34, z, 0, 0, 0, 0.22, 0.34, 0.34))),
+  ]), M.vcFlat);
+  busBody.castShadow = true;
+  const busWin = new THREE.Mesh(mergeParts([part(G.box, 0xffffff, 0, 1.62, -0.4, 0, 0, 0, 1.84, 0.48, 4.2)]), M.cabin);
+  const busLights = new THREE.Mesh(mergeParts([
+    part(G.box, [2.6, 2.6, 2.2], 0.62, 0.66, 2.72, 0, 0, 0, 0.3, 0.14, 0.03), part(G.box, [2.6, 2.6, 2.2], -0.62, 0.66, 2.72, 0, 0, 0, 0.3, 0.14, 0.03),
+    part(G.box, [2.5, 1.6, 0.35], 0, 1.93, 2.72, 0, 0, 0, 1.2, 0.18, 0.03),
+    part(G.box, [2.4, 0.15, 0.15], 0.7, 0.75, -2.72, 0, 0, 0, 0.22, 0.2, 0.03), part(G.box, [2.4, 0.15, 0.15], -0.7, 0.75, -2.72, 0, 0, 0, 0.22, 0.2, 0.03),
+  ]), M.vlights);
+  bus.add(busBody, busWin, busLights);
+  st.add(bus); world.bus = bus;
+}
+
+function buildPlane(colorHex, special) {
+  const g = new THREE.Group(), model = new THREE.Group(); g.add(model);
+  const PS = PLANE_SHAPES, acc = colorHex;
+  const body = special ? 0xff5fa2 : 0xf4f6fa, belly = special ? 0xff9cc6 : 0xc3cad6, wingC = special ? 0x35e0c8 : 0xdde2ea;
+  const nacC = special ? 0xffd23f : 0xe7ebf1, dark = 0x1a2230, metal = 0xa9b2c2;
+  const parts = [
+    part(PS.fus, (x, y) => y < 1.02 ? belly : body, 0, 1.25, 0),                                  // 機身（腹部淺灰雙色）
+    part(G.box, acc, 0.618, 1.12, 0.2, 0, 0, 0, 0.03, 0.1, 4.7), part(G.box, acc, -0.618, 1.12, 0.2, 0, 0, 0, 0.03, 0.1, 4.7),   // 側線
+    part(G.box, dark, 0, 1.6, 3.72, -0.42, 0, 0, 0.86, 0.13, 0.42),                              // 駕駛艙窗
+    part(PS.wingR, wingC, 0, 0.9, 0, 0, 0, 0.07), part(PS.wingL, wingC, 0, 0.9, 0, 0, 0, -0.07), // 後掠主翼（上反角）
+    part(G.box, acc, 4.97, 1.55, -1.72, 0, 0, -0.22, 0.06, 0.62, 0.5), part(G.box, acc, -4.97, 1.55, -1.72, 0, 0, 0.22, 0.06, 0.62, 0.5),  // 翼尖小翼
+    part(PS.stabR, wingC, 0, 1.42, 0), part(PS.stabL, wingC, 0, 1.42, 0),                       // 水平尾翼
+    part(PS.fin, acc, 0, 1.68, 0),                                                                // 垂直尾翼（航空公司色）
+    ...[1, -1].flatMap(sd => [                                                                     // 發動機：短艙、進氣口、尾錐、吊架
+      part(PS.nac, nacC, sd*1.9, 0.55, 0.55), part(PS.disc, 0x2a303c, sd*1.9, 0.55, 1.26),
+      part(PS.cone, metal, sd*1.9, 0.55, 0.55), part(G.box, wingC, sd*1.9, 0.86, 0.35, 0, 0, 0, 0.1, 0.22, 1.0),
+      part(G.box, acc, sd*1.9, 0.55, 1.18, 0, 0, 0, 0.62, 0.06, 0.06),
+    ]),
+  ];
+  const bodyMesh = new THREE.Mesh(mergeParts(parts), special ? M.vcSpecial : M.vc); bodyMesh.castShadow = true; model.add(bodyMesh);
+  const win = [];                                                                                  // 客艙窗（夜間亮燈）
+  for (let z = -2.2; z <= 2.45; z += 0.3) for (const sd of [1, -1]) win.push(part(G.box, 0xffffff, sd*0.612, 1.4, z, 0, 0, 0, 0.04, 0.12, 0.14));
+  model.add(new THREE.Mesh(mergeParts(win), M.cabin));
+  const gear = new THREE.Mesh(GEAR_GEO, M.vc); model.add(gear);
+  const dot = (mat, x, y, z, sc) => { const m = new THREE.Mesh(G.dot, mat); m.position.set(x, y, z); m.scale.setScalar(sc); model.add(m); return m; };
+  dot(M.navR, 4.99, 1.3, -1.75, 0.55); dot(M.navG, -4.99, 1.3, -1.75, 0.55);                     // 航行燈：翼尖紅綠
+  const strobe = dot(M.strobe, 0, 3.8, -5.2, 0.5);
+  const landing = dot(M.landing, 0, 0.72, 3.3, 0.9);
+  const headPool = new THREE.Mesh(G.pool, M.headPool); headPool.scale.set(0.42, 1, 0.75); headPool.position.set(0, 0.13, 10.5); g.add(headPool);
+  const beacon = new THREE.Mesh(G.dot, M.beacon); beacon.position.set(0, 1.9, -0.6); model.add(beacon);
+  const hit = new THREE.Mesh(G.box, M.hit); hit.scale.set(10.5, 4.5, 10.5); hit.position.y = 1.6; g.add(hit);
+  scene.add(g);
+  return { g, model, beacon, hit, strobe, landing, headPool, gear };
+}
+
+buildWorld();
+const planeViews = sim.planes.map(p => { const v = buildPlane(p.airline.color, false); v.hit.userData.pick = p.id; return v; });
+const specialView = buildPlane(0xffd23f, true); specialView.hit.userData.pick = 'special'; specialView.g.visible = false;
+const ring = new THREE.Mesh(G.ring, M.ring); ring.visible = false; ring.renderOrder = 5; scene.add(ring);
+const hitMeshes = [...planeViews.map(v => v.hit), specialView.hit];
+
+/* ---------- environment maps（程序化天空，供機身／屋頂／海面反射） ---------- */
+const pmrem = new THREE.PMREMGenerator(renderer);
+function makeEnv(top, horizon, bottom, glow) {
+  const es = new THREE.Scene(), geo = new THREE.SphereGeometry(60, 24, 12), pos = geo.attributes.position;
+  const cols = new Float32Array(pos.count*3), cT = new THREE.Color(top), cH = new THREE.Color(horizon), cB = new THREE.Color(bottom), c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i)/60;
+    if (y >= 0) c.lerpColors(cH, cT, Math.pow(y, 0.6)); else c.lerpColors(cH, cB, Math.min(1, -y*3));
+    cols.set([c.r, c.g, c.b], i*3);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  es.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  for (const [x, y, z, hex, k] of glow) { const m = new THREE.Mesh(G.box, new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(k) })); m.position.set(x, y, z); m.scale.set(14, 8, 14); es.add(m); }
+  const tex = pmrem.fromScene(es, 0.03).texture;
+  geo.dispose();
+  return tex;
+}
+const ENV = {
+  night: makeEnv(0x0b1838, 0x2b4072, 0x05080f, [[-30, 6, -40, 0xffb45e, 5], [35, 8, -35, 0xffc98a, 4], [0, 45, 20, 0xbfd0ff, 2.5]]),
+  day: makeEnv(0x4f9be0, 0xe4f2ff, 0x70886a, [[40, 45, 20, 0xfff3d6, 14]]),
+};
+pmrem.dispose();
+
+/* ---------- post-processing: bloom（簡化畫質時略過） ---------- */
+let composer = null, bloom = null;
+if (PP) {
+  try {
+    const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+    composer = new PP.EffectComposer(renderer, rt);
+    composer.addPass(new PP.RenderPass(scene, camera));
+    bloom = new PP.UnrealBloomPass(new THREE.Vector2(256, 256), 0.7, 0.55, 1.0);
+    composer.addPass(bloom);
+    composer.addPass(new PP.OutputPass());
+  } catch (err) { console.warn('後製初始化失敗，改用直接渲染', err); composer = null; }
+}
+
+/* ---------- day / night & quality ---------- */
+const LOOK = {
+  day:   { bgTop:0x6fb1e4, bgBot:0xd9eefa, hemiSky:0xffffff, hemiGnd:0x9bb38a, hemiI:1.9, sun:0xfff0d2, sunI:3.3, sunPos:[-100, 72, 38],
+           exposure:0.92, win:[0.30, 0.46, 0.60], cabin:[0.09, 0.13, 0.22], lights:0.55, bloomS:0.12, bloomT:1.7, dome:0.08 },
+  night: { bgTop:0x030713, bgBot:0x16284f, hemiSky:0x3d5fa8, hemiGnd:0x0a0f1c, hemiI:1.15, sun:0x9db4ff, sunI:1.25, sunPos:[-60, 110, 70],
+           exposure:1.22, win:[1.5, 1.12, 0.62], cabin:[1.5, 1.1, 0.6], lights:3.6, bloomS:0.42, bloomT:1.0, dome:0.7 },
+};
+ui.mix = 1;                                    // 0 = 日, 1 = 夜；切換時平滑過渡
+const bgCanvas = document.createElement('canvas'); bgCanvas.width = 4; bgCanvas.height = 256;
+const bgCtx = bgCanvas.getContext('2d'), bgTex = new THREE.CanvasTexture(bgCanvas);
+bgTex.colorSpace = THREE.SRGBColorSpace; scene.background = bgTex;
+const _a = new THREE.Color(), _b = new THREE.Color();
+const mixHex = (d, n, m) => _a.setHex(d).lerp(_b.setHex(n), m);
+function applyLook() {
+  const m = ui.mix, D = LOOK.day, N = LOOK.night, f = k => D[k] + (N[k] - D[k])*m, full = !ui.lite;
+  const grad = bgCtx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#' + mixHex(D.bgTop, N.bgTop, m).getHexString()); grad.addColorStop(1, '#' + mixHex(D.bgBot, N.bgBot, m).getHexString());
+  bgCtx.fillStyle = grad; bgCtx.fillRect(0, 0, 4, 256); bgTex.needsUpdate = true;
+  world.hemi.color.copy(mixHex(D.hemiSky, N.hemiSky, m)); world.hemi.groundColor.copy(mixHex(D.hemiGnd, N.hemiGnd, m));
+  world.hemi.intensity = f('hemiI');
+  world.sun.color.copy(mixHex(D.sun, N.sun, m)); world.sun.intensity = f('sunI');
+  world.sun.position.set(...D.sunPos.map((v, i) => v + (N.sunPos[i] - v)*m));
+  world.sun.castShadow = full;
+  renderer.toneMappingExposure = f('exposure');
+  scene.environment = m > 0.5 ? ENV.night : ENV.day;
+  for (const pl of world.masts) pl.intensity = full ? 460*m*m : 0;
+  for (const p of world.pools) p.visible = full && m > 0.05;
+  for (const c of world.cones) c.visible = full && m > 0.05;
+  M.pool.opacity = 0.22*m; M.cone.opacity = 0.035*m; M.headPool.opacity = 0.3*m;
+  M.window.color.setRGB(...D.win.map((v, i) => v + (N.win[i] - v)*m));
+  M.cabin.color.setRGB(...D.cabin.map((v, i) => v + (N.cabin[i] - v)*m));
+  M.vlights.color.setScalar(0.4 + 0.6*m);
+  M.led.color.setRGB(0.78 - 0.18*m, 0.86 + 1.0*m, 0.95 + 1.45*m);
+  M.lights.color.setScalar(f('lights'));
+  M.dome.emissiveIntensity = f('dome');
+  for (let i = 0; i < world.winDay.length; i++) world.win.setColorAt(i, _a.copy(world.winDay[i]).lerp(world.winNight[i], m));
+  world.win.instanceColor.needsUpdate = true;
+  world.trees.visible = full;
+  if (bloom) { bloom.strength = f('bloomS'); bloom.threshold = f('bloomT'); }
+}
+function resize() {
+  const w = Math.max(1, stage.clientWidth), h = Math.max(1, stage.clientHeight), aspect = w/h;
+  const halfH = Math.max(68, (aspect < 1 ? 162 : 134)/aspect);   // 直向螢幕要容下整條跑道           // 窄螢幕時仍能看到整條跑道
+  camera.left = -halfH*aspect; camera.right = halfH*aspect; camera.top = halfH; camera.bottom = -halfH;
+  camera.updateProjectionMatrix();
+  const pr = ui.lite ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(pr);
+  renderer.setSize(w, h, false);
+  if (composer) { composer.setPixelRatio(pr); composer.setSize(w, h); }
+}
+new ResizeObserver(resize).observe(stage);
+applyLook(); resize();
+
+/* ---------- picking（拖曳不算點選） ---------- */
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let down = null;
+canvas.addEventListener('pointerdown', e => { down = { x:e.clientX, y:e.clientY, t:performance.now() }; });
+canvas.addEventListener('pointerup', e => {
+  if (!down) return;
+  const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y); down = null;
+  if (moved > 6) return;
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left)/r.width)*2 - 1, -((e.clientY - r.top)/r.height)*2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(hitMeshes.filter(m => m.parent.visible), false);
+  select(hits.length ? hits[0].object.userData.pick : null);
+});
+function select(id) {
+  ui.selected = id;
+  if (id === 'special') {
+    ui.eggFound++;
+    showToast('✨ 彩蛋！你發現了「魚尾獅彩虹號」——一架只在 DEMO 出現的虛構彩繪機，它只是路過打招呼，不影響營運。');
+  }
+  renderUI(true);
+}
+function showToast(text) {
+  const t = $('toast'); t.textContent = text; t.classList.add('show');
+  clearTimeout(ui.toastTimer); ui.toastTimer = setTimeout(() => t.classList.remove('show'), 6500);
+}
+
+/* ---------- controls ---------- */
+function setPaused(v) { sim.paused = v; renderUI(true); }
+$('btnPause').onclick = () => setPaused(!sim.paused);
+$('btn1x').onclick = () => { sim.speed = 1; renderUI(true); };
+$('btn2x').onclick = () => { sim.speed = 2; renderUI(true); };
+$('btnDay').onclick = () => { ui.night = !ui.night; renderUI(true); };          // 過渡在 frame() 內進行
+$('btnLite').onclick = () => { ui.lite = !ui.lite; applyLook(); resize(); renderUI(true); };
+$('btnReset').onclick = () => { controls.reset(); };
+$('cardClose').onclick = () => select(null);
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setPaused(!sim.paused); }
+  if (e.code === 'Escape') select(null);
+});
+
+/* ---------- DOM rendering (from deriveView only) ---------- */
+const rowEls = new Map();
+function setText(el, v) { if (el.textContent !== v) el.textContent = v; }
+function renderUI() {
+  const v = deriveView(sim);
+  setText($('clock'), v.clock);
+  const tp = $('tplus');
+  setText(tp, sim.paused ? '已暫停' : `T+${v.tplus.toFixed(0)}s · ${sim.speed}x`);
+  tp.className = sim.paused ? 'paused' : '';
+  const bp = $('btnPause'); setText(bp, sim.paused ? '▶ 繼續' : '⏸ 暫停'); bp.setAttribute('aria-pressed', sim.paused);
+  $('btn1x').setAttribute('aria-pressed', sim.speed === 1); $('btn2x').setAttribute('aria-pressed', sim.speed === 2);
+  const bd = $('btnDay'); setText(bd, ui.night ? '☀ 日間' : '☾ 夜間'); bd.setAttribute('aria-pressed', !ui.night);
+  $('btnLite').setAttribute('aria-pressed', ui.lite);
+  if (ui.mode === 'live') return renderLive();
+
+  for (const f of v.flights) {
+    let r = rowEls.get(f.id);
+    if (!r) {
+      const tr = document.createElement('tr'); tr.className = 'row'; tr.tabIndex = 0;
+      tr.innerHTML = '<td><div class="fl num"></div><div class="sub a"></div></td><td><div class="d"></div><div class="sub e num"></div></td><td class="s num"></td><td><span class="badge"></span></td>';
+      tr.addEventListener('click', () => select(f.id));
+      tr.addEventListener('keydown', e => { if (e.key === 'Enter') select(f.id); });
+      $('flightRows').appendChild(tr);
+      r = { tr, fl:tr.querySelector('.fl'), a:tr.querySelector('.a'), d:tr.querySelector('.d'), e:tr.querySelector('.e'), s:tr.querySelector('.s'), b:tr.querySelector('.badge') };
+      rowEls.set(f.id, r);
+    }
+    setText(r.fl, f.flight); setText(r.a, f.airline);
+    setText(r.d, f.routeText); setText(r.e, f.when);
+    setText(r.s, f.standText); setText(r.b, f.status);
+    const bc = 'badge b-' + f.state; if (r.b.className !== bc) r.b.className = bc;
+    r.tr.classList.toggle('sel', ui.selected === f.id);
+  }
+
+  setText($('sDeparted'), String(v.departed)); setText($('sArrived'), String(v.arrived));
+  const th = v.terminals.map(t => `<div class="term"><span class="tn">${t.id}</span><span class="tg">${t.name}<small>${t.gates.length} 個機位 · 使用中 ${t.used}</small></span></div>` +
+    t.gates.map(g => `<div class="gate ${g.cls}"${g.planeId !== null ? ` data-plane="${g.planeId}"` : ''}><b>${g.gate}</b><span>${g.flight || '—'}</span><em>${g.status}</em></div>`).join('')).join('');
+  const tbox = $('sTerms'); if (tbox.dataset.h !== th) { tbox.innerHTML = th; tbox.dataset.h = th; }
+  for (const [id, f] of [['sRunwayL', v.rwArr], ['sRunway', v.rwDep]]) {
+    const el = $(id); setText(el, f ? `占用中 · ${f}` : '空閒');
+    const c = 'st ' + (f ? 'busy' : 'free'); if (el.className !== c) el.className = c;
+  }
+  setText($('sParked'), String(v.parked)); setText($('sGround'), String(v.ground));
+  setText($('sHold'), String(v.holding)); setText($('sAir'), String(v.airborne));
+  setText($('sInb'), String(v.inbound)); setText($('sStands'), `${v.standsUsed}/${v.standsTotal}`);
+  setText($('sTaxi'), v.avgTaxiMin === null ? '—' : v.avgTaxiMin.toFixed(1) + ' 分');
+  setText($('sUtil'), `${Math.round(v.utilArr*100)}% / ${Math.round(v.utilDep*100)}%`);
+  const bar = Object.keys(S).filter(k => v.counts[k]).map(k => `<i title="${STATE_LABEL[k]} ${v.counts[k]}" style="flex:${v.counts[k]};background:${STATE_COLOR[k]}"></i>`).join('');
+  const sb = $('sBar'); if (sb.dataset.h !== bar) { sb.innerHTML = bar; sb.dataset.h = bar; }
+
+  if (sim.eventSeq !== ui.lastEventSeq) {
+    ui.lastEventSeq = sim.eventSeq;
+    $('evlist').innerHTML = sim.events.slice(-30).reverse().map(e =>
+      `<li class="k-${e.kind}"${e.planeId !== null ? ` data-plane="${e.planeId}"` : ''}><time class="num">${fmtClock(e.t)}</time><span>${e.text}</span></li>`).join('');
+  }
+
+  const card = $('card');
+  if (ui.selected === 'special') {
+    card.style.display = 'block';
+    setText($('cFlight'), 'MERLION ✨'); setText($('cAirline'), '魚尾獅彩虹號（特殊塗裝 · 彩蛋）');
+    setText($('cState'), sim.special.active ? '低空通場中' : '已飛走，稍後再來');
+    setText($('cDest'), '秘密'); setText($('cStand'), `已發現 ${ui.eggFound} 次`); setText($('cNext'), '路過打招呼');
+  } else if (ui.selected !== null) {
+    const f = v.flights[ui.selected];
+    card.style.display = 'block';
+    setText($('cFlight'), f.flight); setText($('cAirline'), f.airline + ' · DEMO');
+    setText($('cState'), f.status); setText($('cDest'), f.routeText); setText($('cStand'), f.standLong);
+    setText($('cNext'), routeOf(sim, sim.planes[ui.selected], false).text);
+  } else card.style.display = 'none';
+}
+$('sTerms').addEventListener('click', e => {
+  const g = e.target.closest('.gate[data-plane]'); if (g) select(Number(g.dataset.plane));
+});
+$('evlist').addEventListener('click', e => {
+  const li = e.target.closest('li[data-plane]'); if (li) select(Number(li.dataset.plane));
+});
+
+/* ---------- 起降標籤：跑道上的飛機頭上顯示航班（HTML 疊層，跟隨 3D 位置） ---------- */
+const tagEls = sim.planes.map(() => { const d = document.createElement('div'); d.className = 'ftag'; d.style.display = 'none'; stage.appendChild(d); return d; });
+const _tv = new THREE.Vector3();
+function syncTags() {
+  if (ui.mode !== 'sim') { for (const e of tagEls) if (e.style.display !== 'none') e.style.display = 'none'; return; }
+  const w = canvas.clientWidth, h = canvas.clientHeight, ox = canvas.offsetLeft, oy = canvas.offsetTop;
+  sim.planes.forEach((p, i) => {
+    const el = tagEls[i], arr = p.state === S.APPROACH || p.state === S.LANDING, dep = p.state === S.LINEUP || p.state === S.TAKEOFF;
+    if (arr || dep) _tv.set(p.x, p.y + 2.5, p.z).project(camera);
+    if (!(arr || dep) || p.spawn < 0.3 || Math.abs(_tv.x) > 1.02 || Math.abs(_tv.y) > 1.02) { if (el.style.display !== 'none') el.style.display = 'none'; return; }
+    el.style.display = '';
+    const t = (arr ? '▼ 降落 02L · ' : '▲ 起飛 02C · ') + p.flight, c = 'ftag ' + (arr ? 'arr' : 'dep');
+    if (el.textContent !== t) el.textContent = t;
+    if (el.className !== c) el.className = c;
+    el.style.left = (ox + (_tv.x + 1)/2*w).toFixed(1) + 'px'; el.style.top = (oy + (1 - _tv.y)/2*h).toFixed(1) + 'px';
+  });
+}
+
+/* ---------- 選取航班的地面路線光帶（追光動畫：光點沿路線流向目的地） ---------- */
+const ROUTE_MAX = 1000, RSTEP = 1.4;
+const routeMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(0.5, 10).rotateX(-Math.PI/2),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }), ROUTE_MAX);
+routeMesh.frustumCulled = false; routeMesh.renderOrder = 4; routeMesh.count = 0; scene.add(routeMesh);
+{ const c = new THREE.Color(0); for (let i = 0; i < ROUTE_MAX; i++) routeMesh.setColorAt(i, c); }
+const routeEndMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+const routeEnd = new THREE.Mesh(G.ring, routeEndMat); routeEnd.renderOrder = 4; routeEnd.visible = false; scene.add(routeEnd);
+const ROUTE_COL = { dep: new THREE.Color(1.0, 0.6, 0.18), arr: new THREE.Color(0.2, 0.85, 1.0) };
+const route = { t: -1e9, n: 0, kind: null, id: null };
+const _rc = new THREE.Color(), _ro = new THREE.Object3D();
+function syncRoute(nowMs) {
+  const p = typeof ui.selected === 'number' ? sim.planes[ui.selected] : null;
+  if (!p) { routeMesh.count = 0; routeEnd.visible = false; route.id = null; return; }
+  if (route.id !== p.id || nowMs - route.t > 120) {                  // 每 120ms 依最新狀態重算路線
+    route.t = nowMs; route.id = p.id;
+    const r = routeOf(sim, p), n = Math.min(ROUTE_MAX, r.pts.length/2);
+    route.n = r.kind ? n : 0; route.kind = r.kind;
+    const sz = Math.min(2.2, Math.max(1, 2/camera.zoom));            // 縮小視角時光點放大，保持可見
+    for (let i = 0; i < route.n; i++) { _ro.position.set(r.pts[i*2], 0.17, r.pts[i*2 + 1]); _ro.scale.setScalar(sz); _ro.updateMatrix(); routeMesh.setMatrixAt(i, _ro.matrix); }
+    routeMesh.count = route.n; routeMesh.instanceMatrix.needsUpdate = true;
+    if (route.n) routeEnd.position.set(r.pts[route.n*2 - 2], 0.2, r.pts[route.n*2 - 1]);
+  }
+  routeEnd.visible = route.n > 0;
+  if (!route.n) return;
+  const night = ui.mix > 0.5, bl = night ? THREE.AdditiveBlending : THREE.NormalBlending;   // 日間改用一般混合，避免在亮地面上褪色
+  if (routeMesh.material.blending !== bl) { routeMesh.material.blending = bl; routeMesh.material.needsUpdate = true; }
+  const base = ROUTE_COL[route.kind], t = nowMs/1000, k = night ? 1.1 : 1.0, lo = night ? 0.28 : 0.45;
+  for (let i = 0; i < route.n; i++) {                                // 每 ~14 單位一道光波，向目的地流動
+    const w = Math.max(0, Math.cos(2*Math.PI*(i*RSTEP/14 - t*1.1)));
+    routeMesh.setColorAt(i, _rc.copy(base).multiplyScalar(k*(lo + 1.9*w*w*w*w)));
+  }
+  routeMesh.instanceColor.needsUpdate = true;
+  routeEndMat.color.copy(base).multiplyScalar(k*(1.1 + 0.7*Math.sin(t*5)));
+  routeEnd.scale.setScalar(Math.max(0.42, 0.8/camera.zoom) + 0.06*Math.sin(t*5));
+}
+
+/* ---------- scene sync (reads sim state; never mutates it) ---------- */
+function syncView(nowMs) {
+  sim.planes.forEach((p, i) => {
+    const v = planeViews[i];
+    v.g.position.set(p.x, p.y, p.z); v.g.rotation.y = p.heading; v.model.rotation.x = -p.pitch;
+    v.g.scale.setScalar(Math.max(0.001, p.spawn));
+    v.beacon.visible = ((sim.time*1.1 + i*0.31) % 1) < 0.22;
+    v.strobe.visible = ((sim.time*0.9 + i*0.47) % 1) < 0.08;
+    v.g.visible = ui.mode === 'sim' && p.state !== S.INBOUND;
+    const rolling = p.state === S.LINEUP || p.state === S.TAKEOFF || p.state === S.DEPARTING || p.state === S.APPROACH || p.state === S.LANDING;
+    v.landing.visible = rolling;
+    v.gear.visible = p.y < 2.5;
+    v.headPool.visible = !ui.lite && ui.mix > 0.05 && p.y < 0.5 && (rolling || p.state === S.TAXI || p.state === S.TAXI_IN);
+  });
+  sim.vehicles.forEach((s, i) => { const g = world.vehicles[i]; g.position.set(s.x, 0, s.z); g.rotation.y = s.h; });
+  const sp = sim.special;
+  specialView.g.visible = sp.active;
+  specialView.headPool.visible = false; specialView.gear.visible = false; specialView.landing.visible = sp.active;
+  if (sp.active) { specialView.g.scale.setScalar(Math.max(0.001, sp.fade)); specialView.g.position.set(sp.x, sp.y, sp.z); specialView.g.rotation.y = sp.heading; specialView.model.rotation.z = Math.sin(sim.time*0.9)*0.12; }
+  world.towerLamp.visible = (sim.time % 1.6) < 0.8;
+  { const { body, lights, sign } = world.cars; let k = 0;              // 陸側車流（位置由模擬時間推導）
+    CARS.forEach((c, i) => {
+      const q = carPose(sim.time*CAR_V + c.phase);
+      _ro.position.set(q.x, 0, q.z); _ro.rotation.set(0, q.h, 0); _ro.scale.setScalar(1); _ro.updateMatrix();
+      body.setMatrixAt(i, _ro.matrix); lights.setMatrixAt(i, _ro.matrix); if (c.taxi) sign.setMatrixAt(k++, _ro.matrix);
+    });
+    body.instanceMatrix.needsUpdate = lights.instanceMatrix.needsUpdate = sign.instanceMatrix.needsUpdate = true; }
+  { const b = sim.bus, a = pathAt(BUS_PATH, b.s); world.bus.position.set(a.x, 0, a.z); world.bus.rotation.y = Math.atan2(b.dir*a.tx, b.dir*a.tz); }
+  syncTags();
+  syncRoute(nowMs);
+  { const a = pathAt(SKY_PATH, sim.skytrain.s); world.train.position.x = a.x; world.train.position.z = a.z; world.train.rotation.y = Math.atan2(-a.tz, a.tx); }
+
+  const target = ui.selected === 'special' ? (sp.active ? specialView.g : null) : typeof ui.selected === 'number' && sim.planes[ui.selected].state !== S.INBOUND ? planeViews[ui.selected].g : null;
+  ring.visible = !!target;
+  if (target) {
+    ring.position.set(target.position.x, target.position.y + 0.14, target.position.z);
+    ring.scale.setScalar((1 + Math.sin(nowMs/260)*0.06) * Math.max(0.3, target.scale.x));
+  }
+}
+
+/* =====================================================================
+   4. LIVE 模式：真實 ADS-B 數據（OpenSky Network + adsb.fi，經 /api/traffic 代理）
+   - 空中：真實經緯度幾何對應（跑道間剪切對齊、遠處壓縮），保留進場／離場航跡
+   - 地面：跑道上照實擺放；滑行中貼到最近的場景滑行道；停泊則分配最近的空機位（估計位置）
+   ===================================================================== */
+const WORKER_API = '';   // 部署 Cloudflare Worker 後填入，例如 'https://changi-live.<帳戶>.workers.dev/api/traffic'
+const LIVE_API = new URLSearchParams(location.search).get('api') || (/github\.io$/.test(location.hostname) ? WORKER_API : '/api/traffic');
+
+/** 真實經緯度 → 場景座標：沿跑道軸（真方位約 023°）為 +x、向東為 +z */
+const GEO = (() => {
+  const RW = { L: [[1.34897, 103.977997], [1.38241, 103.991997]], C: [[1.3288, 103.985001], [1.36213, 103.999001]], R: [[1.32239, 104.0], [1.35568, 104.014]] };
+  const [lat0, lon0] = RW.C[0], kx = 111320*Math.cos(lat0*Math.PI/180), ky = 110574;
+  const en = (lat, lon) => [(lon - lon0)*kx, (lat - lat0)*ky];
+  const b = en(...RW.C[1]), len = Math.hypot(b[0], b[1]), u = [b[0]/len, b[1]/len], v = [u[1], -u[0]];
+  const proj = (lat, lon) => { const p = en(lat, lon); return { s: p[0]*u[0] + p[1]*u[1], d: p[0]*v[0] + p[1]*v[1], e: p[0], n: p[1] }; };
+  const pL = proj(...RW.L[0]), pR = proj(...RW.R[0]);
+  const dL = pL.d, dR = pR.d, sL = pL.s, sR = pR.s;
+  const SX = (L.RWY_X1 - L.RWY_X0)/len, SZW = (L.RWY2_Z - L.RWY_Z)/dL, SZE = (L.RWY3_Z - L.RWY_Z)/dR;
+  const rb = Math.atan2(u[0], u[1]), A = 600, K = 0.3;                // 跑道真方位；超出場地 600 m 後距離壓縮為 30%
+  const comp = e => e <= A ? e : A + (e - A)*K;
+  const s0 = d => d <= dL ? sL : d < 0 ? sL*d/dL : d < dR ? sR*d/dR : sR;              // 剪切：三條跑道頭對齊
+  const ds0 = d => d <= dL || d >= dR ? 0 : d < 0 ? sL/dL : sR/dR;
+  const arp = en(1.3592, 103.9894);
+  function toScene(lat, lon) {
+    const p = proj(lat, lon), d = p.d; let a = p.s - s0(d), ka = 1, kd = 1, z;
+    if (a < 0) { if (-a > A) ka = K; a = -comp(-a); } else if (a > len) { if (a - len > A) ka = K; a = len + comp(a - len); }
+    if (d < dL) { if (dL - d > A) kd = K; z = L.RWY2_Z - comp(dL - d)*SZW; }
+    else if (d <= 0) z = L.RWY_Z + d*SZW;
+    else if (d <= dR) z = L.RWY_Z + d*SZE;
+    else { if (d - dR > A) kd = K; z = L.RWY3_Z + comp(d - dR)*SZE; }
+    return { x: L.RWY_X0 + a*SX, z, d, a, ka, kd, e: p.e, n: p.n };
+  }
+  function vel(trkDeg, gs, g) {                                        // 真實速度 → 場景速度（含剪切與壓縮）
+    const t = trkDeg*Math.PI/180, ve = gs*Math.sin(t), vn = gs*Math.cos(t);
+    const vs = ve*u[0] + vn*u[1], vd = ve*v[0] + vn*v[1];
+    return [(vs - ds0(g.d)*vd)*SX*g.ka, vd*(g.d < 0 ? SZW : SZE)*g.kd];
+  }
+  const altY = m => Math.min(130, (m <= A ? m : A + (m - A)*K)*SX);
+  return { RW, en, len, SX, rb, arp, toScene, vel, altY,
+    runways: [{ d: dL, z: L.RWY2_Z, n: ['02L', '20R'] }, { d: 0, z: L.RWY_Z, n: ['02C', '20C'] }, { d: dR, z: L.RWY3_Z, n: ['02R', '20L'] }] };
+})();
+
+const AIRLINES_LIVE = {
+  SIA: ['新加坡航空', 0xf2b33d], TGW: ['酷航 Scoot', 0xffd200], JSA: ['捷星亞洲', 0xff6a00], JST: ['捷星', 0xff6a00], CPA: ['國泰航空', 0x00645f],
+  MAS: ['馬來西亞航空', 0x1b3f8b], MXD: ['馬印航空', 0xd71920], AXM: ['亞洲航空', 0xe4002b], XAX: ['全亞洲航空', 0xe4002b], AIQ: ['泰亞洲航空', 0xe4002b],
+  AWQ: ['印尼亞洲航空', 0xe4002b], APG: ['菲律賓亞洲航空', 0xe4002b], GIA: ['嘉魯達印尼航空', 0x009fb0], BTK: ['峇迪航空', 0xc8102e], LNI: ['獅子航空', 0xd6001c],
+  CTV: ['連城航空', 0x0a6fb5], QFA: ['澳洲航空', 0xe0001b], ANZ: ['紐西蘭航空', 0x2b2b2b], UAE: ['阿聯酋航空', 0xc8102e], ETD: ['阿提哈德航空', 0xb8975a],
+  QTR: ['卡塔爾航空', 0x5c0632], THA: ['泰國國際航空', 0x6b2c91], VJC: ['越捷航空', 0xe31f26], HVN: ['越南航空', 0x0b6e8b], CEB: ['宿霧太平洋', 0xffcc00],
+  PAL: ['菲律賓航空', 0x0038a8], KAL: ['大韓航空', 0x7fb2d9], AAR: ['韓亞航空', 0x8b6d5c], JAL: ['日本航空', 0xd00000], ANA: ['全日空', 0x1a3d8f],
+  CCA: ['中國國際航空', 0xd71920], CES: ['中國東方航空', 0x1b4f9c], CSN: ['中國南方航空', 0x2a8bd0], CXA: ['廈門航空', 0x2a6fb8], CAL: ['中華航空', 0xcc8899],
+  EVA: ['長榮航空', 0x007a53], SJX: ['星宇航空', 0x9a8a6a], BAW: ['英國航空', 0x1b3f8b], DLH: ['漢莎航空', 0xf9ba00], AFR: ['法國航空', 0x002157],
+  KLM: ['荷蘭皇家航空', 0x00a1de], THY: ['土耳其航空', 0xc8102e], SWR: ['瑞士航空', 0xd52b1e], FIN: ['芬蘭航空', 0x0b1560], AIC: ['印度航空', 0xd71920],
+  IGO: ['IndiGo', 0x2d2a8f], AXB: ['印度快運航空', 0xd71920], ALK: ['斯里蘭卡航空', 0x1c3f94], RBA: ['汶萊皇家航空', 0xc8a24a], UAL: ['聯合航空', 0x1b3f8b],
+  DAL: ['達美航空', 0xc8102e], FDX: ['FedEx', 0x4d148c], UPS: ['UPS', 0x5a3b24], CKS: ['卡利塔航空', 0xc8102e], TNU: ['TransNusa', 0x1f7ad1],
+};
+const PHASE = {   // 標籤、徽章色、排序
+  landing: ['降落', 'LANDING', 0], takeoff: ['起飛', 'TAKEOFF', 1], runway: ['跑道上', 'LINEUP', 2], approach: ['進場中', 'APPROACH', 3],
+  departure: ['離場爬升', 'DEPARTING', 4], taxi: ['滑行中', 'TAXI', 5], parked: ['停泊', 'PARKED', 6], local: ['機場附近', 'HOLD', 7], enroute: ['航路中', 'INBOUND', 8],
+};
+const PH_COL = { landing: '#e58bff', approach: '#c89bff', takeoff: '#ff6b6b', departure: '#ff9a6b', runway: '#ffc857', taxi: '#5ad1e6', parked: '#8fa3c8', local: '#9fb3d1', enroute: '#6f83ad' };
+const LIVE = { ac: new Map(), events: [], seq: 0, landed: 0, departed: 0, sources: null, err: null, okAt: 0, fetching: false, flow: [] };
+const angDiff = (a, b) => { let d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+const sgtTime = (ms, sec) => new Date(ms).toLocaleTimeString('en-GB', { timeZone: 'Asia/Singapore', hour12: false, hour: '2-digit', minute: '2-digit', ...(sec ? { second: '2-digit' } : {}) });
+
+/* 地面路網（場景座標）：滑行中的飛機貼到最近一段 */
+const LIVE_NET = [
+  [[L.WEST_X, L.TWY_Z], [L.EXIT2_X, L.TWY_Z]], [[L.HOLDS[0].x, L.OUT_Z], [L.OUT_X1, L.OUT_Z]], [[L.WEST_X, L.PAR_Z], [L.EXIT2_X, L.PAR_Z]],
+  [[L.EXIT2_X, L.PAR_Z], [L.EXIT2_X, L.TWY_Z]], [[L.WEST_X, L.PAR_Z], [L.WEST_X, L.TWY_Z]],
+  ...L.HOLDS.map(h => [[h.x, L.TWY_Z], [h.x, L.HOLD_Z]]), ...L.LINKS.map(c => [[c + 8, L.TWY_Z], [c - 8, L.OUT_Z]]),
+  ...EXITS.filter(e => e.fast).map(e => [[e.xs, L.RWY2_Z], [e.xs + 22, L.PAR_Z]]),
+];
+const LIVE_SPOTS = [...L.STANDS.map(s => ({ x: s.x, z: s.z, name: s.name, term: s.term })),
+  ...[[104, -6], [104, -21], [-101, -6], [-101, -21]].map(([x, z], i) => ({ x, z, name: 'R' + (i + 1), term: '遠端' }))];
+function snapNet(x, z) {
+  let best = null;
+  for (const [[x0, z0], [x1, z1]] of LIVE_NET) {
+    const dx = x1 - x0, dz = z1 - z0, l2 = dx*dx + dz*dz, k = Math.max(0, Math.min(1, ((x - x0)*dx + (z - z0)*dz)/l2));
+    const px = x0 + dx*k, pz = z0 + dz*k, dd = (px - x)**2 + (pz - z)**2;
+    if (!best || dd < best.dd) best = { x: px, z: pz, dd, ux: dx/Math.sqrt(l2), uz: dz/Math.sqrt(l2) };
+  }
+  return best;
+}
+function liveEvent(kind, text, hex) {
+  LIVE.events.push({ seq: ++LIVE.seq, t: Date.now(), kind, text, hex });
+  if (LIVE.events.length > 60) LIVE.events.shift();
+}
+const rwName = (r, trk) => r.n[angDiff(trk, GEO.rb*180/Math.PI) < 90 ? 0 : 1];
+
+function classify(t) {
+  const g = GEO.toScene(t.lat, t.lon), prev = t.phase;
+  t.g = g; t.dist = Math.hypot(g.e - GEO.arp[0], g.n - GEO.arp[1])/1000;
+  t.brg = (Math.atan2(g.e - GEO.arp[0], g.n - GEO.arp[1])*180/Math.PI + 360) % 360;
+  const pre = t.cs.slice(0, 3);
+  t.airline = AIRLINES_LIVE[pre] ? { name: AIRLINES_LIVE[pre][0], color: AIRLINES_LIVE[pre][1] } : null;
+  if (t.kind === undefined) t.kind = t.gnd && !t.type && !t.airline && !/^[A-Z]{3}\d{1,4}[A-Z]?$/.test(t.cs) ? 'veh'
+    : t.gnd && (t.cat === 17 || t.cat === 18 || t.cat === 'C1' || t.cat === 'C2') ? 'veh' : 'ac';
+  const lowAlt = t.gnd || (t.alt ?? 1e9) < 150;
+  const rw = lowAlt ? GEO.runways.find(r => Math.abs(g.d - r.d) < 75 && g.a > -300 && g.a < GEO.len + 300) : null;
+  t.rw = rw ? rwName(rw, t.trk) : null; t.rwObj = rw;
+  let ph;
+  if (t.gnd) ph = rw ? (t.gs > 25 ? (prev && ['approach', 'landing', 'local'].includes(prev) || prev === 'landing' ? 'landing' : 'takeoff') : 'runway') : t.gs > 2.5 ? 'taxi' : 'parked';
+  else if (rw && t.alt < 150) ph = t.vr < 0 ? 'landing' : 'takeoff';
+  else if (t.dist < 30 && t.alt < 1800 && t.vr < -0.8) ph = 'approach';
+  else if (t.dist < 30 && t.alt < 3500 && t.vr > 0.8) ph = 'departure';
+  else ph = t.dist < 25 && t.alt < 2500 ? 'local' : 'enroute';
+  if (ph === 'landing' && prev === 'takeoff') ph = 'takeoff';
+  t.phase = ph;
+  if (t.kind !== 'ac') return;
+  const who = t.cs || t.reg || t.hex.toUpperCase();
+  // 事件：由狀態轉換推斷（只在第二次以後的觀測才判斷，避免開頁時誤報）
+  if (prev) {
+    const wasAir = ['approach', 'local', 'enroute', 'departure'].includes(prev) || (prev === 'landing' && !t.wasGnd);
+    if (t.gnd && wasAir) {
+      const r = rw || GEO.runways.reduce((a, b) => Math.abs(g.d - b.d) < Math.abs(g.d - a.d) ? b : a);
+      LIVE.landed++; LIVE.flow.push(rwName(r, t.trk).slice(0, 2)); liveEvent('arr', `${who} 於跑道 ${rwName(r, t.trk)} 著陸`, t.hex);
+    } else if (!t.gnd && t.wasGnd) {
+      const r = GEO.runways.reduce((a, b) => Math.abs(g.d - b.d) < Math.abs(g.d - a.d) ? b : a);
+      LIVE.departed++; LIVE.flow.push(rwName(r, t.trk).slice(0, 2)); liveEvent('dep', `${who} 由跑道 ${rwName(r, t.trk)} 起飛`, t.hex);
+    } else if (prev === 'parked' && ph === 'taxi') liveEvent('gnd', `${who} 開始滑行`, t.hex);
+    else if (prev === 'taxi' && ph === 'parked') liveEvent('gnd', `${who} 停泊`, t.hex);
+    else if (prev !== 'runway' && ph === 'runway') liveEvent('rwy', `${who} 進入跑道 ${t.rw}`, t.hex);
+  } else if (ph === 'approach') liveEvent('sys', `${who} 進入樟宜終端區，正在進場（${Math.round(t.dist)} km）`, t.hex);
+  if (LIVE.flow.length > 8) LIVE.flow.shift();
+  t.wasGnd = t.gnd;
+  // 場景目標位置與速度
+  t.vx = t.vz = t.vy = 0; t.ty = 0;
+  if (ph !== 'parked' && t.spot != null) t.spot = null;
+  if (!t.gnd) {
+    t.tx = g.x; t.tz = g.z; t.ty = GEO.altY(t.alt || 0);
+    [t.vx, t.vz] = GEO.vel(t.trk, t.gs, g); t.vy = (t.vr || 0)*GEO.SX*(t.alt > 600 ? 0.3 : 1);
+  } else if (rw) {
+    t.tx = Math.max(L.RWY_X0 - 6, Math.min(L.RWY_X1 + 6, g.x)); t.tz = rw.z;
+    t.vx = (angDiff(t.trk, GEO.rb*180/Math.PI) < 90 ? 1 : -1)*t.gs*GEO.SX;
+  } else if (ph === 'taxi') {
+    const s = snapNet(Math.max(-108, Math.min(116, g.x)), Math.max(-92, Math.min(36, g.z)));
+    const [vx, vz] = GEO.vel(t.trk, t.gs, g), sg = vx*s.ux + vz*s.uz >= 0 ? 1 : -1;
+    t.tx = s.x; t.tz = s.z; t.vx = s.ux*sg*t.gs*GEO.SX; t.vz = s.uz*sg*t.gs*GEO.SX;
+  } else {                                                                  // 停泊：黏著分配最近的空機位
+    if (t.spot == null) {
+      const used = new Set([...LIVE.ac.values()].filter(q => q !== t && q.spot != null).map(q => q.spot));
+      const cx = Math.max(-108, Math.min(116, g.x)), cz = Math.max(-40, Math.min(10, g.z));
+      let bi = null, bd = 1e9;
+      LIVE_SPOTS.forEach((s, i) => { if (used.has(i)) return; const dd = (s.x - cx)**2 + (s.z - cz)**2*0.3; if (dd < bd) { bd = dd; bi = i; } });
+      t.spot = bi;
+    }
+    if (t.spot != null) { t.tx = LIVE_SPOTS[t.spot].x; t.tz = LIVE_SPOTS[t.spot].z; t.th = H_NORTH; }
+    else { t.tx = g.x; t.tz = g.z; }
+  }
+  if (t.gs > 1 && ph !== 'parked') t.th = Math.atan2(t.vx, t.vz) || t.th || 0;
+  if (t.th == null) { const [hx, hz] = GEO.vel(t.trk, 1, g); t.th = Math.atan2(hx, hz); }
+  t.sc = /^(B7[4-8]|A3[3-5]|A38|MD11|A30|B76)/.test(t.type || '') ? 1.18 : /^(C[1-9]|BE|PC|LJ|E5|CL|GLF|GL|FA|H25|AT[47]|DH8|E1[79]|CRJ|C25|C56|P28)/.test(t.type || '') ? 0.72 : 1;
+}
+
+function ingestLive(j, nowPerf) {
+  LIVE.sources = j.sources;
+  const seen = new Set();
+  for (const a of j.ac || []) {
+    seen.add(a.hex);
+    let t = LIVE.ac.get(a.hex);
+    if (!t) { t = { hex: a.hex, phase: null, dx: null, view: null, spot: null, alpha: 0, cs: '' }; LIVE.ac.set(a.hex, t); }
+    Object.assign(t, { cs: a.cs || t.cs || '', type: a.type || t.type || null, reg: a.reg || t.reg || null, cat: a.cat ?? t.cat ?? null,
+      lat: a.lat, lon: a.lon, alt: a.alt, gnd: !!a.gnd, gs: a.gs ?? 0, trk: a.trk ?? t.trk ?? 0, vr: a.vr ?? 0, age: a.age, src: a.src,
+      fixT: nowPerf - a.age*1000, lastSeen: Date.now() });
+    classify(t);
+  }
+  for (const [hex, t] of LIVE.ac) if (!seen.has(hex) && Date.now() - t.lastSeen > 45000) t.gone = true;
+}
+async function pollLive() {
+  if (LIVE.fetching) return;
+  if (!LIVE_API) { LIVE.err = '尚未設定數據代理（WORKER_API）'; return; }
+  LIVE.fetching = true;
+  try {
+    const r = await fetch(LIVE_API, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    ingestLive(await r.json(), performance.now()); LIVE.err = null; LIVE.okAt = Date.now();
+  } catch (e) { LIVE.err = String(e.message || e); }
+  finally { LIVE.fetching = false; }
+}
+setInterval(() => { if (ui.mode === 'live' && !document.hidden) pollLive(); }, 5000);
+
+/* ---------- LIVE 場景同步：預測（航跡推算）+ 平滑 ---------- */
+const liveTagEls = new Map();
+let livePrev = performance.now(), radarAt = 0;
+function liveView(t) {
+  if (t.view) return t.view;
+  const v = buildPlane(t.airline ? t.airline.color : 0x8aa0b8, false);
+  v.hit.userData.pick = 'L:' + t.hex; hitMeshes.push(v.hit); t.view = v; return v;
+}
+function dropView(t) {
+  if (!t.view) return;
+  const v = t.view; scene.remove(v.g); hitMeshes.splice(hitMeshes.indexOf(v.hit), 1);
+  v.model.children[0].geometry.dispose(); v.model.children[1].geometry.dispose(); t.view = null;
+}
+function syncLive(nowMs) {
+  const dt = Math.min(0.1, (nowMs - livePrev)/1000), on = ui.mode === 'live'; livePrev = nowMs;
+  const w = canvas.clientWidth, h = canvas.clientHeight, ox = canvas.offsetLeft, oy = canvas.offsetTop, used = new Set();
+  let selView = null;
+  for (const [hex, t] of LIVE.ac) {
+    if (t.kind !== 'ac') { if (t.gone) LIVE.ac.delete(hex); continue; }
+    const vis = on && !t.gone && t.tx != null;
+    t.alpha = Math.max(0, Math.min(1, t.alpha + (vis ? dt*1.5 : -dt*1.5)));
+    if (t.alpha <= 0) { dropView(t); if (t.gone) LIVE.ac.delete(hex); continue; }
+    const v = liveView(t), ext = Math.max(0, Math.min((nowMs - t.fixT)/1000, t.gnd ? (t.phase === 'parked' ? 0 : 12) : 75));
+    const px = t.tx + t.vx*ext, pz = t.tz + t.vz*ext, py = Math.max(0, t.ty + t.vy*ext);
+    if (t.dx == null || Math.hypot(px - t.dx, pz - t.dz) > 70) { t.dx = px; t.dz = pz; t.dy = py; t.dh = t.th; }
+    else { const k = Math.min(1, dt*2.2); t.dx += (px - t.dx)*k; t.dz += (pz - t.dz)*k; t.dy += (py - t.dy)*k; }
+    let dh = t.th - t.dh; while (dh > Math.PI) dh -= 2*Math.PI; while (dh < -Math.PI) dh += 2*Math.PI; t.dh += dh*Math.min(1, dt*3);
+    const inView = Math.abs(t.dx - 5) < 340 && Math.abs(t.dz) < 270 && t.dy < 135;
+    v.g.visible = inView; if (!inView) continue;
+    v.g.position.set(t.dx, t.dy, t.dz); v.g.rotation.y = t.dh;
+    v.model.rotation.x = -(t.gnd ? 0 : Math.max(-0.1, Math.min(0.2, (t.vr || 0)*0.025)));
+    v.g.scale.setScalar(Math.max(0.001, t.sc*t.alpha));
+    const ph = t.phase, roll = ['landing', 'takeoff', 'approach', 'departure', 'runway'].includes(ph);
+    v.gear.visible = t.dy < 4; v.landing.visible = roll;
+    v.beacon.visible = ph !== 'parked' && ((nowMs/1000*1.1 + hex.charCodeAt(0)*0.07) % 1) < 0.22;
+    v.strobe.visible = !t.gnd && ((nowMs/1000*0.9 + hex.charCodeAt(1)*0.05) % 1) < 0.08;
+    v.headPool.visible = !ui.lite && ui.mix > 0.05 && t.dy < 0.5 && (ph === 'taxi' || ph === 'runway' || ph === 'landing' || ph === 'takeoff');
+    if (ui.selected === 'L:' + hex) selView = v;
+    if (['landing', 'takeoff', 'approach', 'departure', 'runway'].includes(ph) && Math.abs(t.dx) < 260) {    // 頭頂標籤
+      _tv.set(t.dx, t.dy + 3, t.dz).project(camera);
+      if (Math.abs(_tv.x) < 1 && Math.abs(_tv.y) < 1) {
+        let el = liveTagEls.get(hex);
+        if (!el) { el = document.createElement('div'); stage.appendChild(el); liveTagEls.set(hex, el); }
+        const arr = ph === 'landing' || ph === 'approach', txt = `${arr ? '▼' : ph === 'runway' ? '◆' : '▲'} ${PHASE[ph][0]}${t.rw ? ' ' + t.rw : ''} · ${t.cs || hex.toUpperCase()}`;
+        if (el.textContent !== txt) el.textContent = txt;
+        el.className = 'ftag ' + (arr ? 'arr' : 'dep'); el.style.display = '';
+        el.style.left = (ox + (_tv.x + 1)/2*w).toFixed(1) + 'px'; el.style.top = (oy + (1 - _tv.y)/2*h).toFixed(1) + 'px';
+        used.add(hex);
+      }
+    }
+  }
+  for (const [hex, el] of liveTagEls) if (!used.has(hex)) { if (LIVE.ac.has(hex)) el.style.display = 'none'; else { el.remove(); liveTagEls.delete(hex); } }
+  if (on && selView) {
+    ring.visible = true; ring.position.set(selView.g.position.x, selView.g.position.y + 0.14, selView.g.position.z);
+    ring.scale.setScalar((1 + Math.sin(nowMs/260)*0.06)*Math.max(0.3, selView.g.scale.x));
+  }
+  $('radar').style.display = on ? '' : 'none';
+  if (on && nowMs - radarAt > 200) { radarAt = nowMs; drawRadar(); }
+}
+
+/* ---------- 雷達小地圖（北向上，半徑 40 km） ---------- */
+function drawRadar() {
+  const cv = $('radar'), dpr = Math.min(2, window.devicePixelRatio || 1), S = cv.clientWidth;
+  if (!S) return;
+  if (cv.width !== Math.round(S*dpr)) { cv.width = cv.height = Math.round(S*dpr); }
+  const g = cv.getContext('2d'), R = S/2, RANGE = 40000, k = (R - 6)/RANGE;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, S, S);
+  const P = (e, n) => [R + (e - GEO.arp[0])*k, R - (n - GEO.arp[1])*k];
+  g.strokeStyle = 'rgba(120,160,220,.25)'; g.lineWidth = 1; g.fillStyle = 'rgba(150,180,230,.55)'; g.font = '9px system-ui';
+  for (const km of [10, 20, 40]) { g.beginPath(); g.arc(R, R, km*1000*k, 0, Math.PI*2); g.stroke(); g.fillText(km + 'km', R + 3, R - km*1000*k + 10); }
+  g.fillStyle = '#ffc857'; g.font = '700 10px system-ui'; g.fillText('N', R - 3, 11);
+  g.strokeStyle = '#e8edf5'; g.lineWidth = 2;
+  for (const [a, b] of Object.values(GEO.RW)) { g.beginPath(); g.moveTo(...P(...GEO.en(...a))); g.lineTo(...P(...GEO.en(...b))); g.stroke(); }
+  g.font = '9px system-ui';
+  for (const t of LIVE.ac.values()) {
+    if (t.gone || !t.g) continue;
+    const [x, y] = P(t.g.e, t.g.n);
+    if ((x - R)**2 + (y - R)**2 > (R - 2)**2) continue;
+    if (t.kind !== 'ac') { g.fillStyle = 'rgba(160,170,190,.6)'; g.fillRect(x - 1, y - 1, 2, 2); continue; }
+    const c = PH_COL[t.phase] || '#9fb3d1', a = (t.trk || 0)*Math.PI/180;
+    g.fillStyle = c; g.strokeStyle = c; g.lineWidth = 1.2;
+    g.beginPath(); g.arc(x, y, t.gnd ? 1.8 : 2.6, 0, Math.PI*2); g.fill();
+    if (!t.gnd) { g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.sin(a)*8, y - Math.cos(a)*8); g.stroke(); }
+    if (!t.gnd && t.dist < 30) g.fillText(t.cs || '', x + 4, y - 3);
+    if (ui.selected === 'L:' + t.hex) { g.strokeStyle = '#ffc857'; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 6, 0, Math.PI*2); g.stroke(); }
+  }
+}
+
+/* ---------- LIVE 面板（由 LIVE 狀態推導） ---------- */
+const COMPASS = ['北', '東北', '東', '東南', '南', '西南', '西', '西北'];
+function liveWhere(t) {
+  if (t.phase === 'runway' || ((t.phase === 'landing' || t.phase === 'takeoff') && t.gnd)) return `跑道 ${t.rw || ''}`;
+  if (t.phase === 'parked') { const s = LIVE_SPOTS[t.spot]; return s ? `${s.term} · ${s.name} 附近（估計）` : '停機坪'; }
+  if (t.phase === 'taxi') { const term = L.TERMS.reduce((a, b) => Math.abs(b.x - t.tx) < Math.abs(a.x - t.tx) ? b : a); return `滑行道（近 ${term.id}）`; }
+  return `${t.dist.toFixed(1)} km · ${COMPASS[Math.round(t.brg/45) % 8]}方`;
+}
+function liveRows() {
+  return [...LIVE.ac.values()].filter(t => t.kind === 'ac' && !t.gone && t.phase).sort((a, b) => PHASE[a.phase][2] - PHASE[b.phase][2] || a.dist - b.dist).slice(0, 40);
+}
+function renderLive() {
+  setText($('clock'), sgtTime(Date.now()));
+  const age = LIVE.okAt ? Math.round((Date.now() - LIVE.okAt)/1000) : null;
+  const tp = $('tplus'); setText(tp, LIVE.err ? '數據連線中斷' : age == null ? '連線中…' : `即時 · ${age} 秒前更新`); tp.className = LIVE.err ? 'paused' : '';
+  const rows = liveRows();
+  const html = rows.map(t => {
+    const al = t.airline ? t.airline.name : (t.reg || '—'), p = PHASE[t.phase];
+    const altTxt = t.gnd ? `地面 · ${Math.round(t.gs/0.514444)} kt` : `${Math.round((t.alt || 0)/0.3048/100)*100} ft · ${Math.round(t.gs/0.514444)} kt`;
+    return `<tr class="row${ui.selected === 'L:' + t.hex ? ' sel' : ''}" data-hex="${t.hex}"><td><div class="fl num">${t.cs || t.hex.toUpperCase()}</div><div class="sub">${al}</div></td>` +
+      `<td><div class="d">${t.type || '—'}</div><div class="sub num">${altTxt}</div></td><td class="s">${liveWhere(t)}</td><td><span class="badge b-${p[1]}">${p[0]}</span></td></tr>`;
+  }).join('') || `<tr><td colspan="4" class="sub" style="padding:14px">${LIVE.err ? '暫時無法取得即時數據：' + LIVE.err : '等待數據…'}</td></tr>`;
+  const tb = $('liveRows'); if (tb.dataset.h !== html) { tb.innerHTML = html; tb.dataset.h = html; }
+
+  const all = [...LIVE.ac.values()].filter(t => !t.gone && t.phase), acs = all.filter(t => t.kind === 'ac'), cnt = ph => acs.filter(t => t.phase === ph).length;
+  setText($('lDep'), String(LIVE.departed)); setText($('lArr'), String(LIVE.landed));
+  const rwHtml = GEO.runways.map(r => {
+    const on = acs.filter(t => t.rwObj === r && (t.gnd || t.alt < 150));
+    const name = r.n.join('/'), busy = on.length > 0;
+    return `<div class="rwrow"><span class="sub">跑道 ${name}</span><span class="st ${busy ? 'busy' : 'free'}">${busy ? '占用中 · ' + on.map(t => t.cs || t.hex).join('、') : '空閒'}</span></div>`;
+  }).join('');
+  const rb = $('lRwy'); if (rb.dataset.h !== rwHtml) { rb.innerHTML = rwHtml; rb.dataset.h = rwHtml; }
+  const f02 = LIVE.flow.filter(x => x === '02').length, f20 = LIVE.flow.filter(x => x === '20').length;
+  const appN = acs.filter(t => t.phase === 'approach' && t.dist < 20), north = appN.filter(t => angDiff(t.trk, GEO.rb*180/Math.PI) < 60).length, south = appN.filter(t => angDiff(t.trk, GEO.rb*180/Math.PI + 180) < 60).length;
+  const flow = f02 + f20 ? (f02 >= f20 ? '02（向北）' : '20（向南）') : north + south ? (north >= south ? '02（向北）' : '20（向南）') : '—';
+  setText($('lGround'), String(cnt('parked') + cnt('taxi') + cnt('runway')));
+  setText($('lTaxi'), String(cnt('taxi'))); setText($('lApp'), String(cnt('approach') + cnt('landing')));
+  setText($('lDepA'), String(cnt('departure') + cnt('takeoff'))); setText($('lAir'), String(acs.filter(t => !t.gnd && t.dist < 40).length));
+  setText($('lVeh'), String(all.filter(t => t.kind === 'veh').length)); setText($('lFlow'), flow);
+  const s = LIVE.sources;
+  setText($('lSrc'), s ? `${s.opensky.ok ? 'OpenSky' + (s.opensky.auth ? '' : '（匿名）') : 'OpenSky ✕'} · ${s.adsbfi.ok ? 'adsb.fi' : 'adsb.fi ✕'}` : '—');
+  const th = L.TERMS.map(tm => {
+    const gates = LIVE_SPOTS.map((sp, i) => ({ sp, i })).filter(o => o.sp.term === tm.id);
+    const occ = o => acs.find(t => t.spot === o.i && t.phase === 'parked');
+    return `<div class="term"><span class="tn">${tm.id}</span><span class="tg">${tm.name}<small>估計停泊 ${gates.filter(occ).length} 架</small></span></div>` +
+      gates.map(o => { const t = occ(o); return `<div class="gate ${t ? 'on' : ''}"${t ? ` data-hex="${t.hex}"` : ''}><b>${o.sp.name}</b><span>${t ? (t.cs || t.hex.toUpperCase()) : '—'}</span><em>${t ? '停泊' : '空置'}</em></div>`; }).join('');
+  }).join('');
+  const tbx = $('lTerms'); if (tbx.dataset.h !== th) { tbx.innerHTML = th; tbx.dataset.h = th; }
+
+  if (LIVE.seq !== ui.lastEventSeq) {
+    ui.lastEventSeq = LIVE.seq;
+    $('evlist').innerHTML = LIVE.events.slice(-30).reverse().map(e =>
+      `<li class="k-${e.kind}"${e.hex ? ` data-hex="${e.hex}"` : ''}><time class="num">${sgtTime(e.t, true)}</time><span>${e.text}</span></li>`).join('')
+      || '<li class="k-sys"><time class="num">—</time><span>等待事件（著陸、起飛、滑行會在此出現）</span></li>';
+  }
+  const card = $('card'), sel = typeof ui.selected === 'string' && ui.selected.startsWith('L:') ? LIVE.ac.get(ui.selected.slice(2)) : null;
+  if (sel) {
+    card.style.display = 'block';
+    setText($('cFlight'), sel.cs || sel.reg || sel.hex.toUpperCase());
+    setText($('cAirline'), `${sel.airline ? sel.airline.name : '未知航空公司'} · 即時數據`);
+    setText($('cState'), PHASE[sel.phase][0] + (sel.rw ? ' · 跑道 ' + sel.rw : ''));
+    setText($('cDest'), `${sel.type || '未知機型'}${sel.reg ? ' · ' + sel.reg : ''}`);
+    setText($('cStand'), sel.gnd ? `地面 · ${Math.round(sel.gs/0.514444)} kt` : `${Math.round((sel.alt || 0)/0.3048)} ft · ${Math.round(sel.gs/0.514444)} kt · ${Math.round((sel.vr || 0)/0.00508)} ft/min`);
+    setText($('cNext'), `${liveWhere(sel)} · 數據 ${Math.round(sel.age)} 秒前（${sel.src === 'os' ? 'OpenSky' : 'adsb.fi'}）`);
+  } else if (ui.selected === 'special') { /* 彩蛋卡片沿用模擬模式 */ } else card.style.display = 'none';
+}
+$('liveRows').addEventListener('click', e => { const tr = e.target.closest('tr[data-hex]'); if (tr) select('L:' + tr.dataset.hex); });
+$('lTerms').addEventListener('click', e => { const g = e.target.closest('.gate[data-hex]'); if (g) select('L:' + g.dataset.hex); });
+$('evlist').addEventListener('click', e => { const li = e.target.closest('li[data-hex]'); if (li) select('L:' + li.dataset.hex); });
+
+/* ---------- 模式切換：LIVE ⇄ 模擬 ---------- */
+function applyMode() {
+  const live = ui.mode === 'live', show = (id, on) => { $(id).style.display = on ? '' : 'none'; };
+  show('simTable', !live); show('liveTable', live); show('simStats', !live); show('liveStats', live);
+  show('btnPause', !live); document.querySelector('.controls .seg').style.display = live ? 'none' : '';
+  setText($('btnMode'), live ? '● LIVE' : '◎ 模擬'); $('btnMode').setAttribute('aria-pressed', live);
+  setText(document.querySelector('.brand h1'), live ? '樟宜機場即時營運' : '樟宜微縮機場營運模擬');
+  setText(document.querySelector('.brand p'), live ? 'Singapore Changi · 即時 ADS-B（OpenSky · adsb.fi）· 非官方' : 'Singapore Changi · T1–T4 · RWY 02L / 02C / 02R');
+  const badge = document.querySelector('.brand .demo'); setText(badge, live ? 'LIVE · 社群 ADS-B' : 'DEMO · 虛構資料');
+  badge.title = live ? '位置來自社群 ADS-B 接收站，可能延遲或缺漏；地面位置經簡化對應到微縮場景' : '所有航班與數據為虛構';
+  setText($('clockLab'), live ? 'SGT（即時）' : 'SGT（模擬）');
+  setText($('stageDemo'), live ? 'LIVE · 地面位置為估計' : 'DEMO');
+  setText($('legend'), live ? '真實航班（OpenSky Network、adsb.fi 社群數據，非官方）。點選一列可選取飛機；停泊機位為估計。' : '點選一列可選取對應飛機。資料為模擬器產生，尚未連接真實航班資料。');
+  for (const id of ['emFlights', 'emStats', 'emEvents']) setText($(id), live ? 'LIVE' : 'DEMO');
+  ['狀態', live ? '機型' : '航線', live ? '高度／速度' : '機位', live ? '位置' : '動向'].forEach((t, i) => setText($('cL' + i), t));
+  ui.lastEventSeq = -1; $('evlist').innerHTML = '';
+  select(null);
+  if (live) {
+    const hr = Number(new Date().toLocaleString('en-GB', { timeZone: 'Asia/Singapore', hour: '2-digit', hour12: false }));
+    ui.night = hr < 7 || hr >= 19; pollLive();
+  }
+  renderUI(true);
+}
+$('btnMode').onclick = () => { ui.mode = ui.mode === 'live' ? 'sim' : 'live'; applyMode(); };
+ui.mode = new URLSearchParams(location.search).get('mode') === 'sim' ? 'sim' : 'live';
+applyMode();
+
+/* ---------- main loop: fixed-step sim, rAF render ---------- */
+let last = performance.now(), acc = 0, lastUi = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const real = Math.min(1, (now - last)/1000); last = now;   // 掉幀時補步；超過 1 秒（分頁在背景）則不追趕
+  if (!sim.paused) {
+    acc += real * sim.speed;
+    let n = 0;
+    while (acc >= DT && n < 240) { stepSim(sim, DT); acc -= DT; n++; }
+    if (n === 240) acc = 0;
+  }
+  const mixTarget = ui.night ? 1 : 0;
+  if (ui.mix !== mixTarget) {                      // 日夜平滑過渡（視覺用，依實際時間）
+    const stepM = real/1.2;
+    ui.mix = mixTarget > ui.mix ? Math.min(mixTarget, ui.mix + stepM) : Math.max(mixTarget, ui.mix - stepM);
+    applyLook();
+  }
+  syncView(now);
+  syncLive(now);
+  controls.update();
+  if (composer && !ui.lite) composer.render(); else renderer.render(scene, camera);
+  if (now - lastUi > 150) { renderUI(); lastUi = now; }
+}
+$('loading').style.display = 'none';
+renderUI();
+requestAnimationFrame(frame);
+
+// 測試／除錯用掛鉤（唯讀使用；advance 以相同固定步長快轉模擬）
+window.__changiDemo = {
+  sim, ui, deriveView: () => deriveView(sim), select, createSim, stepSim,
+  advance(seconds) { const n = Math.round(seconds/DT); for (let i = 0; i < n; i++) stepSim(sim, DT); renderUI(); },
+  screenOf(id) { const g = id === 'special' ? specialView.g : planeViews[id].g; const v = g.position.clone(); v.y += 1.5; v.project(camera);
+    const r = canvas.getBoundingClientRect(); return { x: r.left + (v.x+1)/2*r.width, y: r.top + (1-v.y)/2*r.height }; },
+  camera, controls, renderer, composer: () => composer,
+};
+</script>
+</body>
+</html>
