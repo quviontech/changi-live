@@ -1212,6 +1212,10 @@ function buildWorld() {
     box(st, 5.5, 0.08, rwE - z0, M.taxi, h.x, 0.04, (z0 + rwE)/2, { recv:true });
   }
   box(st, 5.5, 0.08, rwE - L.TWY_Z, M.taxi, L.EXIT_X, 0.04, (rwE + L.TWY_Z)/2, { recv:true });       // 02C 快速脫離道（裝飾）
+  // 北端：外側滑行道延伸到 x=118、20C 起飛等待點（x=112）、02C 北端脫離道（x=118）——LIVE 路網會用到
+  box(st, 118 + 2.75 - L.OUT_X1, 0.08, 5.5, M.taxi, (L.OUT_X1 + 118 + 2.75)/2, 0.04, L.OUT_Z, { recv:true });
+  box(st, 5.5, 0.08, rwE - L.OUT_Z, M.taxi, 112, 0.04, (L.OUT_Z + rwE)/2, { recv:true });
+  box(st, 5.5, 0.08, rwE - L.TWY_Z, M.taxi, 118, 0.04, (L.TWY_Z + rwE)/2, { recv:true });
   const LK = [];                                                                                      // 斜向連接道
   for (const cx of L.LINKS) {
     const dx = -16, dz = L.OUT_Z - L.TWY_Z, len = Math.hypot(dx, dz), ry = Math.atan2(-dz, dx), cz = (L.TWY_Z + L.OUT_Z)/2;
@@ -1263,7 +1267,8 @@ function buildWorld() {
   }
   // markings
   box(st, twx1 - twx0 - 6, 0.02, 0.22, M.yellow, (twx0 + twx1)/2 - 3, 0.09, L.TWY_Z);
-  box(st, L.OUT_X1 - ox0 - 6, 0.02, 0.22, M.yellow, (ox0 + L.OUT_X1)/2, 0.09, L.OUT_Z);
+  box(st, 118 - ox0 - 6, 0.02, 0.22, M.yellow, (ox0 + 118)/2, 0.09, L.OUT_Z);
+  box(st, 0.22, 0.02, rwE - L.OUT_Z - 2, M.yellow, 112, 0.09, (rwE + L.OUT_Z)/2 - 1);
   for (const h of L.HOLDS) {
     box(st, 0.22, 0.02, rwE - L.OUT_Z - 2, M.yellow, h.x, 0.09, (rwE + L.OUT_Z)/2 - 1);
     box(st, 5.5, 0.02, 0.4, M.yellow, h.x, 0.09, L.HOLD_Z + 2.3);                                    // hold-short bar
@@ -1294,7 +1299,8 @@ function buildWorld() {
     for (let k = 1; k <= 2; k++) pts.push([x0 - 5*k, z, 0xffffff]);
   }
   for (let x = L.WEST_X + 4; x <= L.EXIT2_X - 5; x += 8) for (const s of [-1, 1]) pts.push([x, L.TWY_Z + s*3.3, 0x4f8dff]);
-  for (let x = L.HOLDS[0].x + 4; x <= L.OUT_X1 - 3; x += 8) pts.push([x, L.OUT_Z + 3.3, 0x4f8dff]);
+  for (let x = L.HOLDS[0].x + 4; x <= 116; x += 8) pts.push([x, L.OUT_Z + 3.3, 0x4f8dff]);
+  for (const s of [-1, 1]) pts.push([112 + s*3.3, L.HOLD_Z + 2.3, 0xffc857]);                     // 20C 等待點黃燈
   for (const h of L.HOLDS) for (const s of [-1, 1]) pts.push([h.x + s*3.3, L.HOLD_Z + 2.3, 0xffc857]);   // 等待點黃燈
   for (const cx of [L.WEST_X, L.EXIT2_X]) for (let z = cz0 + 4; z <= L.TWY_Z - 5; z += 8) for (const s of [-1, 1]) pts.push([cx + s*3.3, z, 0x4f8dff]);
   for (let x = L.WEST_X + 4; x <= L.EXIT2_X - 5; x += 8) for (const s of [-1, 1]) pts.push([x, L.PAR_Z + s*3.3, 0x4f8dff]);
@@ -1980,7 +1986,7 @@ const sgtTime = (ms, sec) => new Date(ms).toLocaleTimeString('en-GB', { timeZone
 
 /* 地面路網（場景座標）：滑行中的飛機貼到最近一段 */
 const LIVE_NET = [
-  [[L.WEST_X, L.TWY_Z], [L.EXIT2_X, L.TWY_Z]], [[L.HOLDS[0].x, L.OUT_Z], [L.OUT_X1, L.OUT_Z]], [[L.WEST_X, L.PAR_Z], [L.EXIT2_X, L.PAR_Z]],
+  [[L.WEST_X, L.TWY_Z], [L.EXIT2_X, L.TWY_Z]], [[L.HOLDS[0].x, L.OUT_Z], [118, L.OUT_Z]], [[L.WEST_X, L.PAR_Z], [L.EXIT2_X, L.PAR_Z]],
   [[L.EXIT2_X, L.PAR_Z], [L.EXIT2_X, L.TWY_Z]], [[L.WEST_X, L.PAR_Z], [L.WEST_X, L.TWY_Z]],
   ...L.HOLDS.map(h => [[h.x, L.TWY_Z], [h.x, L.HOLD_Z]]), ...L.LINKS.map(c => [[c + 8, L.TWY_Z], [c - 8, L.OUT_Z]]),
   ...EXITS.filter(e => e.fast).map(e => [[e.xs, L.RWY2_Z], [e.xs + 22, L.PAR_Z]]),
@@ -2095,9 +2101,25 @@ function groundFollow(t, px, pz, hT, dt, fast) {
   let back = false;
   if (G.path && rem > 0.05) {
     const a = pathAt(G.path, G.s), dh = Math.abs(((Math.atan2(a.tx, a.tz) - G.h + 3*Math.PI) % (2*Math.PI)) - Math.PI);
-    back = dh > 2.1 && rem < 25 && !(onStandLane(a.x, a.z) && a.tz > 0.3);     // 目標稍為在後方（數據抖動）：慢慢退後，不掉頭
+    back = dh > 2.1 && rem < 25 && !(onStandLane(a.x, a.z) && a.tz > 0.3);     // 目標稍為在後方（數據抖動）：停下等候，不倒退、不掉頭
   }
-  const vmax = back ? 1.5 : fast ? 40 : 14;
+  // 保持間距：前方同一路線有飛機（同向或停下）就減速跟隨；迎面的不讓（由分道處理），等候超過 20 秒也不再等
+  let gap = Infinity, gapX = Infinity;
+  if (G.skip > 0) G.skip -= dt;
+  if (!fast && G.path && rem > 0.05) {
+    const a = pathAt(G.path, G.s), n = Math.hypot(a.tx, a.tz) || 1, ux = a.tx/n, uz = a.tz/n, hm = Math.atan2(ux, uz);
+    for (const q of LIVE.ac.values()) {
+      if (q === t || q.kind !== 'ac' || q.gone || q.dx == null || !(q.dy < 0.5) || !q.view) continue;
+      const rx = q.dx - G.x, rz = q.dz - G.z, al = rx*ux + rz*uz;
+      if (al <= 0 || al > 12 || Math.abs(rx*uz - rz*ux) > 2.5) continue;
+      if (Math.cos((q.dh ?? 0) - hm) > -0.3) gap = Math.min(gap, al);                       // 同向：排隊跟隨（不設時限）
+      else if (q.gm ? q.gm.v < 0.5 : true) gapX = Math.min(gapX, al);                        // 迎面且停著：先等，最多 20 秒
+    }
+  }
+  G.wait = gapX < 8 && rem > gapX ? (G.wait || 0) + dt : 0;
+  if (G.wait > 20) { G.wait = 0; G.skip = 15; }
+  if (!(G.skip > 0)) gap = Math.min(gap, gapX);
+  const vmax = Math.min(back ? 0 : fast ? 40 : 14, gap < Infinity ? Math.max(0, (gap - 6)*2.5) : Infinity);
   const vd = rem < 0.2 ? 0 : Math.min(vmax, vT + rem*0.6);
   G.v = vd > G.v ? Math.min(vd, G.v + (fast ? 10 : 3)*dt) : Math.max(vd, G.v - (fast ? 12 : 6)*dt);
   if (G.path) {
@@ -2135,7 +2157,10 @@ function classify(t) {
   const rw = lowAlt ? GEO.runways.find(r => Math.abs(g.d - r.d) < 75 && g.a > -300 && g.a < GEO.len + 300) : null;
   t.rw = rw ? rwName(rw, t.trk) : null; t.rwObj = rw;
   let ph;
-  if (t.gnd) ph = rw ? (t.gs > 25 ? (prev && ['approach', 'landing', 'local'].includes(prev) || prev === 'landing' ? 'landing' : 'takeoff') : 'runway') : t.gs > 2.5 ? 'taxi' : 'parked';
+  if (t.gs > 2.5 || !t.gnd) t.stopAt = null; else if (t.stopAt == null) t.stopAt = t.fixAt;
+  // 滑行中短暫停下（等待點、讓路）不算停泊：停定 90 秒以上才當作已停入機位
+  const briefStop = ['taxi', 'runway', 'landing'].includes(prev) && t.stopAt != null && t.fixAt - t.stopAt < 90000;
+  if (t.gnd) ph = rw ? (t.gs > 25 ? (prev && ['approach', 'landing', 'local'].includes(prev) || prev === 'landing' ? 'landing' : 'takeoff') : 'runway') : t.gs > 2.5 || briefStop ? 'taxi' : 'parked';
   else if (rw && t.alt < 150) ph = t.vr < 0 ? 'landing' : 'takeoff';
   else if (t.dist < 30 && t.alt < 1800 && t.vr < -0.8) ph = 'approach';
   else if (t.dist < 30 && t.alt < 3500 && t.vr > 0.8) ph = 'departure';
@@ -2171,6 +2196,11 @@ function classify(t) {
   } else if (ph === 'taxi') {
     const s = snapNet(Math.max(-108, Math.min(116, g.x)), Math.max(-92, Math.min(L.PAR3_Z + 4, g.z)));
     const [vx, vz] = GEO.vel(t.trk, t.gs, g), sg = vx*s.ux + vz*s.uz >= 0 ? 1 : -1;
+    // 雙平行滑行道分道：離場用外側、抵達用內側（場景把多條真實滑行道壓成兩條，分道避免迎面相撞）
+    if ((Math.abs(s.z - L.TWY_Z) < 0.3 || Math.abs(s.z - L.OUT_Z) < 0.3) && s.x > L.HOLDS[0].x + 2 && s.x <= 118) {
+      const dep = t.dir === 'dep' || !!t.pushedAt, arr = !dep && (t.dir === 'arr' || !!t.landedAt);
+      if (dep) s.z = L.OUT_Z; else if (arr) s.z = L.TWY_Z;
+    }
     t.tx = s.x; t.tz = s.z; t.vx = s.ux*sg*t.gs*GEO.SX; t.vz = s.uz*sg*t.gs*GEO.SX;
   } else {                                                                  // 停泊：黏著分配最近的空機位
     if (t.spot == null) {
@@ -2264,6 +2294,8 @@ async function pollSched() {
 setInterval(() => { if (ui.mode === 'live') pollSched(); }, 600000);
 
 const TAXI_OUT_MS = 8*60000, PRED_STALE_MS = 25000;
+// 預測的地面速度（場景單位／秒）：接近真實（場景約 0.062 單位／米；真實滑行 15–25 節 ≈ 0.5–0.8），避免預測跑在真實數據前面
+const V_TAXI = 1.0, V_PUSH = 0.5, V_LINE = 1.2, HOLD_S = 30;
 const hashStr = str => { let h = 7; for (const c of str) h = (h*31 + c.charCodeAt(0)) >>> 0; return h; };
 function liveNow() {                                                             // 數據時鐘：即時＝現在；重播＝錄影時間（播完繼續走）
   const R = LIVE.replay;
@@ -2299,7 +2331,7 @@ function depLegs(from, flow) {
   let x = from.x, z = from.z;
   if (from.spot != null) {                                                       // 後推：機尾朝起飛方向的反面
     const sp = spotOf(from.spot), ex = sp.x + (north ? 10 : -10), path = ptsPath([[sp.x, sp.z], [sp.x, L.TWY_Z], [ex, L.TWY_Z]], 8);
-    if (path) { legs.push({ mode: 'push', path, dur: path.len/2.5 + 1.5 }); x = ex; z = L.TWY_Z; }
+    if (path) { legs.push({ mode: 'push', path, dur: path.len/V_PUSH + 1.5 }); x = ex; z = L.TWY_Z; }
   }
   const pts = [[x, z]];
   if (Math.abs(z - L.PAR_Z) < 3) { const cx = north ? L.WEST_X : L.EXIT2_X; pts.push([cx, L.PAR_Z], [cx, L.TWY_Z]); x = cx; z = L.TWY_Z; }
@@ -2310,10 +2342,10 @@ function depLegs(from, flow) {
   } else pts.push([hx, L.OUT_Z]);
   pts.push([hx, L.HOLD_Z]);
   const taxi = ptsPath(pts, 6);
-  if (taxi) legs.push({ mode: 'taxi', path: taxi, dur: taxi.len/7 });
-  legs.push({ mode: 'hold', dur: 6 });
+  if (taxi) legs.push({ mode: 'taxi', path: taxi, dur: taxi.len/V_TAXI });
+  legs.push({ mode: 'hold', dur: HOLD_S });
   const line = ptsPath([[hx, L.HOLD_Z], [hx, L.RWY_Z], [lx, L.RWY_Z]], 8);
-  legs.push({ mode: 'line', path: line, dur: line.len/5 });
+  legs.push({ mode: 'line', path: line, dur: line.len/V_LINE });
   legs.push({ mode: 'roll', x0: lx, sg: north ? 1 : -1, dur: 0 });
   return legs;
 }
@@ -2335,8 +2367,9 @@ function makePlan(t, etot, src, vt, from) {
 function spotBusy(i, self) {
   return [...LIVE.ac.values()].some(q => q !== self && !q.gone && ((q.spot === i && q.phase === 'parked') || q.predSpot === i));
 }
-function pickStand(t) {                                                          // 預留一個空機位（先用有登機橋的，滿了才用遠端）
-  const free = LIVE_SPOTS.map((s, i) => i).filter(i => !spotBusy(i, t));
+function pickStand(t, dir = 0) {                                                 // 預留一個空機位（先用有登機橋的，滿了才用遠端）；dir＝滑行方向（±x），只選前方的
+  let free = LIVE_SPOTS.map((s, i) => i).filter(i => !spotBusy(i, t));
+  if (dir) { const ahead = free.filter(i => (LIVE_SPOTS[i].x - t.tx)*dir > -4); if (ahead.length) free = ahead; }
   if (!free.length) return null;
   const pref = free.filter(i => i < L.STANDS.length && !L.STANDS[i].remote), pool = pref.length ? pref : free;
   return pool[hashStr(t.hex) % pool.length];
@@ -2345,9 +2378,14 @@ function arrLegs(t, rwKey, north, spot, air) {
   const sp = spotOf(spot), rz = rwKey === 'L' ? L.RWY2_Z : rwKey === 'R' ? L.RWY3_Z : L.RWY_Z, legs = [];
   let cx;
   if (air) {                                                                     // 由目前位置沿進場線飛到著陸點，時間按真實距離／地速
-    const tdx = north ? L.RWY_X0 + 24 : L.RWY_X1 - 24;
-    const eta = Math.max(8, Math.min(600, t.dist*1000/Math.max(45, t.gs || 70)));
-    legs.push({ mode: 'air', a: { x: t.tx, y: t.ty, z: t.tz }, b: { x: tdx, y: 0, z: rz }, dur: eta });
+    // 著陸點：正常在跑道頭後約 400 米；已飛過該點（低空在跑道上空）則在前方著地，不會倒飛回去
+    const tdx = north ? Math.min(L.RWY_X1 - 70, Math.max(L.RWY_X0 + 24, t.tx + 6)) : Math.max(L.RWY_X0 + 70, Math.min(L.RWY_X1 - 24, t.tx - 6));
+    // 飛到著陸點的真實距離（米）÷ 地速；場景距離在場外有壓縮，用 Hermite 曲線接上目前速度與著地速度（約 4.5）
+    const rwd = GEO.runways.find(r => r.z === rz).d, aTD = (tdx - L.RWY_X0)/GEO.SX;
+    const real = t.g ? Math.hypot(t.g.a - aTD, t.g.d - rwd) : t.dist*1000;
+    const eta = Math.max(1.5, Math.min(600, real/Math.max(45, t.gs || 70)));
+    const va = Math.max(1e-3, Math.hypot(tdx - t.tx, rz - t.tz)/eta), m0 = Math.min(1.5, Math.hypot(t.vx || 0, t.vz || 0)/va || 1);
+    legs.push({ mode: 'air', a: { x: t.tx, y: t.ty, z: t.tz }, b: { x: tdx, y: 0, z: rz }, dur: eta, m0, m1: Math.max(0, Math.min(4.5/va, 3 - m0)) });
     cx = tdx;
   } else cx = Math.max(L.RWY_X0 + 4, Math.min(L.RWY_X1 - 4, t.tx));
   let roll = null, tx = null;
@@ -2373,9 +2411,11 @@ function arrLegs(t, rwKey, north, spot, air) {
   } else {
     const hx = cx > L.HOLDS[1].x + 25 ? L.HOLDS[1].x : L.HOLDS[0].x; roll = [[cx, rz], [hx, rz], [hx, L.OUT_Z]]; tx = [[hx, L.OUT_Z], [hx, L.TWY_Z]];
   }
-  if (roll) { const rp = ptsPath(roll, 8); if (rp) legs.push({ mode: 'land', path: rp, dur: rp.len*2/(Math.max(10, Math.min(30, air ? 30 : (t.gs || 20)/2)) + 8) }); }
+  // 著陸滑跑（真實比例）：著地約 4.5 單位／秒（≈140 節）減速到脫離時約 1.2（≈20 節）
+  if (roll) { const rp = ptsPath(roll, 8), v0 = air ? 4.5 : Math.max(1.5, Math.min(4.5, (t.gs || 30)*GEO.SX)), v1 = 1.2;
+    if (rp) legs.push({ mode: 'land', path: rp, v1, dur: rp.len*2/(v0 + v1) }); }
   tx.push([sp.x, L.TWY_Z], [sp.x, sp.z]);
-  const tp = ptsPath(tx, 7); if (tp) legs.push({ mode: 'tin', path: tp, dur: tp.len/7 });
+  const tp = ptsPath(tx, 7); if (tp) legs.push({ mode: 'tin', path: tp, dur: tp.len/V_TAXI });
   legs.push({ mode: 'park', dur: Infinity, x: sp.x, z: sp.z });
   return legs;
 }
@@ -2387,7 +2427,9 @@ function makeArrPlan(t) {
   const rw = t.rwObj || (near || Math.abs(t.g.d - nr.d) < 400 ? nr : GEO.runways[0]);
   const north = t.gnd || (near && aligned) ? angDiff(t.trk, rbd) < 90 : liveFlow() === '02';
   const rwKey = rw.z === L.RWY2_Z ? 'L' : rw.z === L.RWY3_Z ? 'R' : 'C';
-  if (t.predSpot == null || spotBusy(t.predSpot, t)) t.predSpot = pickStand(t);
+  // 已在地面滑行：機位要在滑行方向前方（否則改選），避免預測掉頭
+  const dir = t.gnd && t.phase === 'taxi' && Math.abs(t.vx) > 0.1 ? Math.sign(t.vx) : 0;
+  if (t.predSpot == null || spotBusy(t.predSpot, t) || (dir && (spotOf(t.predSpot).x - t.tx)*dir < -4)) t.predSpot = pickStand(t, dir);
   if (t.predSpot == null) return null;
   const legs = arrLegs(t, rwKey, north, t.predSpot, !t.gnd), air = legs[0].mode === 'air' ? legs[0].dur : 0;
   const keep = t.pred && t.pred.kind === 'arr' ? t.pred : {};                    // 保留已記錄的里程碑，避免重複事件
@@ -2398,20 +2440,21 @@ function makeArrPlan(t) {
 function predPose(P, tau) {
   let last = null;
   for (const l of P.legs) {
-    if (l.mode === 'roll') {                                                      // 起飛滑跑：與模擬器相同的加速／爬升
-      const tv = 36/7, xr = tau < tv ? 3.5*tau*tau : 3.5*tv*tv + (tau - tv)*36, tl = 27/7, ta = Math.max(0, tau - tl);
-      const y = ta < 4/3 ? 3*ta*ta : 16/3 + (ta - 4/3)*8, x = l.x0 + l.sg*xr;
+    if (l.mode === 'roll') {                                                      // 起飛滑跑（真實比例）：約 36 秒加速到 4.7 單位／秒（≈150 節）離地，之後爬升
+      const tl = 36, ta = Math.max(0, tau - tl), xr = tau < tl ? 0.065*tau*tau : 0.065*tl*tl + 4.7*ta + 0.03*ta*ta;
+      const y = ta < 4 ? 0.08*ta*ta : 1.28 + (ta - 4)*0.65, x = l.x0 + l.sg*xr;
       return { x, z: L.RWY_Z, y, h: l.sg > 0 ? Math.PI/2 : -Math.PI/2, mode: tau < tl ? 'roll' : 'climb', pitch: tau < tl ? 0 : 0.2, done: y > 75 || Math.abs(x) > 330 };
     }
     if (l.mode === 'park') return { x: l.x, z: l.z, y: 0, h: H_NORTH, mode: 'park', pitch: 0, done: true };
     if (tau <= l.dur) {
       if (l.mode === 'hold') return { ...(last || { x: 0, z: 0, y: 0, h: 0 }), mode: 'hold', pitch: 0 };
       if (l.mode === 'air') {
-        const k = tau/l.dur, a = l.a, b = l.b;
+        // 進場：場外距離經壓縮，平均速度較慢；以二次曲線漸加速，觸地時接近著陸速度（約 4.5），避免著地瞬間加速
+        const a = l.a, b = l.b, u = tau/l.dur, m0 = l.m0 ?? 1, m1 = l.m1 ?? 1, k = (u**3 - 2*u*u + u)*m0 + (-2*u**3 + 3*u*u) + (u**3 - u*u)*m1;
         return { x: a.x + (b.x - a.x)*k, y: a.y + (b.y - a.y)*k, z: a.z + (b.z - a.z)*k, h: Math.atan2(b.x - a.x, b.z - a.z), mode: 'air', pitch: 0.07 };
       }
       let s;
-      if (l.mode === 'land') { const v0 = l.path.len*2/l.dur - 8, acc = (v0 - 8)/l.dur; s = Math.min(l.path.len, v0*tau - 0.5*acc*tau*tau); }
+      if (l.mode === 'land') { const v1 = l.v1 ?? 8, v0 = l.path.len*2/l.dur - v1, acc = (v0 - v1)/l.dur; s = Math.min(l.path.len, v0*tau - 0.5*acc*tau*tau); }
       else { const mv = l.mode === 'push' ? l.dur - 1.5 : l.dur; s = Math.min(l.path.len, tau/mv*l.path.len); }
       const a = pathAt(l.path, s), rev = l.mode === 'push';
       return { x: a.x, z: a.z, y: 0, h: rev ? Math.atan2(-a.tx, -a.tz) : Math.atan2(a.tx, a.tz), mode: l.mode, pitch: 0 };
@@ -2433,7 +2476,8 @@ function predUpdate(t) {
   if (!t.gnd) t.landedAt = null;
   else if (prev && !['parked', 'taxi', 'runway', 'takeoff'].includes(prev) && !t.landedAt) t.landedAt = vt;
   if (ph === 'parked' && prev !== 'parked') t.parkedSince = vt;
-  if (prev === 'parked' && ph === 'taxi') t.pushedAt = vt;
+  // 後推＝停泊後開始滑行；抵達航班須停泊夠久（過站）才算，否則只是滑入途中停一停
+  if (prev === 'parked' && ph === 'taxi' && (t.dir !== 'arr' || (t.parkedSince && vt - t.parkedSince > 20*60000))) t.pushedAt = vt;
   t.sched = SCHED.byCs.get(normCs(t.cs)) || null;
   // 抵達：進場中、著陸滑跑、或已知剛著陸而在滑行 → 每次新數據都由真實狀態重新接上
   const arriving = t.dir === 'dep' || t.dir === 'other' ? false                // 航線顯示是離場或往其他機場（例如實里達、巴淡）：不當抵達
@@ -2498,10 +2542,11 @@ function livePredRoute(t) {                                                     
   const P = t.pred, pts = []; if (!P) return { pts, kind: null };
   let tau = t.pp ? Math.max(0, (liveNow() - P.start)/1000) : 0;
   for (const l of P.legs) {
-    if (l.mode === 'roll') { for (let k = 0; k <= 60; k += 1.4) pts.push(l.x0 + l.sg*k, L.RWY_Z); break; }
+    if (l.mode === 'roll') { for (let k = 0; k <= 90; k += 1.4) pts.push(l.x0 + l.sg*k, L.RWY_Z); break; }
     if (l.mode === 'park') break;
     if (!l.path) { tau = Math.max(0, tau - l.dur); continue; }
-    const mv = l.mode === 'push' ? l.dur - 1.5 : l.dur, s0 = tau >= l.dur ? l.path.len : Math.min(l.path.len, tau/mv*l.path.len);
+    const mv = l.mode === 'push' ? l.dur - 1.5 : l.dur, v1 = l.v1 ?? 8, v0 = l.path.len*2/l.dur - v1, tt = Math.min(tau, l.dur);
+    const s0 = tau >= l.dur ? l.path.len : l.mode === 'land' ? Math.min(l.path.len, v0*tt - 0.5*(v0 - v1)/l.dur*tt*tt) : Math.min(l.path.len, tau/mv*l.path.len);
     for (let u = s0; u < l.path.len; u += 1.4) { const a = pathAt(l.path, u); pts.push(a.x, a.z); }
     tau = Math.max(0, tau - l.dur);
   }
@@ -2553,7 +2598,11 @@ function syncLive(nowMs) {
     else {                                                                    // 空中／高速滑跑：前饋 + 修正誤差（約 1 秒內收斂，不瞬移）
       t.gm = null;
       const k = Math.min(1, dt*1.2);
-      t.dx += t.tvx*dt + (px - t.dx - t.tvx*dt)*k; t.dz += t.tvz*dt + (pz - t.dz - t.tvz*dt)*k; t.dy = Math.max(0, t.dy + t.tvy*dt + (py - t.dy - t.tvy*dt)*k);
+      let mx = t.tvx*dt + (px - t.dx - t.tvx*dt)*k, mz = t.tvz*dt + (pz - t.dz - t.tvz*dt)*k;
+      // 不倒退：預測跑在真實數據前面時（例如預測已著陸、真實仍在後方），只去掉向後的分量——地面停下等候、空中減速但仍前進
+      const ux = Math.sin(t.dh), uz = Math.cos(t.dh), al = mx*ux + mz*uz, vf = (t.tvx*ux + t.tvz*uz)*dt, amin = t.dy > 1 ? Math.max(0, vf*0.5) : 0;
+      if (al < amin) { mx += (amin - al)*ux; mz += (amin - al)*uz; }
+      t.dx += mx; t.dz += mz; t.dy = Math.max(0, t.dy + t.tvy*dt + (py - t.dy - t.tvy*dt)*k);
     }
     let dh = hT - t.dh; while (dh > Math.PI) dh -= 2*Math.PI; while (dh < -Math.PI) dh += 2*Math.PI; t.dh += dh*Math.min(1, dt*(t.gm ? 2.5 : 3));
     const inView = Math.abs(t.dx - 5) < 340 && Math.abs(t.dz) < 270 && t.dy < 135;
@@ -2757,7 +2806,7 @@ window.__changiDemo = {
   screenOf(id) { const g = id === 'special' ? specialView.g : planeViews[id].g; const v = g.position.clone(); v.y += 1.5; v.project(camera);
     const r = canvas.getBoundingClientRect(); return { x: r.left + (v.x+1)/2*r.width, y: r.top + (1-v.y)/2*r.height }; },
   camera, controls, renderer, composer: () => composer,
-  live: LIVE, liveNow, sched: SCHED, geo: GEO, makeArrPlan, predPose, gnet: GNET, groundFollow,
+  live: LIVE, liveNow, sched: SCHED, geo: GEO, makeArrPlan, makePlan, predPose, livePredRoute, gnet: GNET, groundFollow,
 };
 </script>
 </body>
